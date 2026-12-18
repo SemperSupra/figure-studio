@@ -1,0 +1,45 @@
+name: ArtCraft desktop startup check
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/artcraft-display.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  display:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify the public release and observe a visible application window
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libgl1-mesa-dri
+          curl -fsSL --max-time 90 https://github.com/storytold/artcraft/releases/download/artcraft-v0.41.1/artcraft-0.41.1-linux-x86_64.tar.gz -o release.tar.gz
+          echo '149f9748ea33553177c021e1ade47a195fad25b881129d4178fe5bd922a94eb4  release.tar.gz' | sha256sum -c -
+          tar xzf release.tar.gz --strip-components=2 artcraft-0.41.1-linux-x86_64/bin/artcraft
+          echo '809e87c3e1468c5f1065148ed86e10835f24103d43c72e4f7e4945825e8555a2  artcraft' | sha256sum -c -
+          mkdir -m 700 home runtime
+          cat >observe.sh <<'SCRIPT'
+          set -eu
+          ./artcraft >app.log 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            kill -0 "$app" || { echo 'Application exited before a visible window'; exit 1; }
+            window=$(xdotool search --onlyvisible --pid "$app" 2>/dev/null | head -1)
+            if [ -n "$window" ]; then
+              sleep 3
+              xdotool search --onlyvisible --pid "$app" | grep -Fxq "$window" || continue
+              xdotool getwindowgeometry --shell "$window" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print "window",w,h;exit !(w>=200 && h>=100)}' || continue
+              echo 'PASS mapped window only'
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'No qualifying window'
+          exit 1
+          SCRIPT
+          env -i PATH=/usr/bin:/bin HOME="$PWD/home" XDG_RUNTIME_DIR="$PWD/runtime" LANG=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1600x900x24' dbus-run-session -- bash observe.sh

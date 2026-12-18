@@ -1,0 +1,26 @@
+name: Synthetic coordinate replay
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/coordinate-replay.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  replay:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify fixed synthetic inputs and both coordinate paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 30 https://raw.githubusercontent.com/SemperSupra/project-studio/e2c09ed58927d3090bdfb7b38fdbeeea61577e5b/replay.cjs -o replay.cjs
+          curl -fsSL --max-time 30 https://raw.githubusercontent.com/SemperSupra/figure-studio/c6f7fa1ffa0a5505406df8afdef5d9cba40e6f75/layout.cjs -o layout.cjs
+          echo '079a198c7298379d8deea18787024e61b2b60fdd50b5f3a15986b64e62bb026f  layout.cjs' | sha256sum -c -
+          echo 'd20c4db6ba95292bd5f79f43825d89d4879b538961b922a9c121c5e446c24290  replay.cjs' | sha256sum -c -
+          node --version
+          node -e "require('node:assert')(Number(process.versions.node.split('.')[0]) >= 22)"
+          node layout.cjs
+          node replay.cjs | tee replay.json | node layout.cjs --pipe
+          echo '9d9987b28dce7346283d25f22b031cc1e813f781d6a889296d9fddf915ca5661  replay.json' | sha256sum -c -

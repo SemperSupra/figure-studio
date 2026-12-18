@@ -1,0 +1,50 @@
+name: Synthetic SVG review
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/svg-review.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  visual:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify fixed inputs and render offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/SemperSupra/figure-studio/f029203f1cf32429da49e717c9160c8a5cf1e12d/synthetic
+          for f in projected_run.py visual.zip; do curl -fsSL --max-time 40 "$base/$f" -o "$f"; done
+          echo '5cd540152d64ca818937717f41c7850b3f658c377a9e1dc11f378115945f3473  projected_run.py' | sha256sum -c -
+          echo 'ac208687267236f75400be582e6d3e752dce70a327a0434e4d7aa070af9b63e3  visual.zip' | sha256sum -c -
+          export NODE_PATH="$PWD/node_modules" PLAYWRIGHT_BROWSERS_PATH="$PWD/browsers"
+          for name in playwright playwright-core; do
+            curl -fsSL --max-time 60 "https://registry.npmjs.org/$name/-/$name-1.66.0.tgz" -o "$name.tgz"
+            if [[ "$name" == playwright ]]; then
+              pin='GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg=='
+            else
+              pin='VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=='
+            fi
+            test "$(openssl dgst -sha512 -binary "$name.tgz" | openssl base64 -A)" = "$pin"
+            mkdir -p "$NODE_PATH/$name"
+            tar xzf "$name.tgz" --strip-components=1 -C "$NODE_PATH/$name"
+          done
+          curl -fsSL --max-time 180 https://storage.googleapis.com/chrome-for-testing-public/160.0.8195.19/linux64/chrome-linux64.zip -o chrome.zip
+          echo 'ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88  chrome.zip' | sha256sum -c -
+          mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+          unzip -q chrome.zip -d "$PLAYWRIGHT_BROWSERS_PATH/chromium-1259"
+          python3 projected_run.py visual.zip results --verify-only
+          python3 projected_run.py visual.zip results
+          cat results/receipt.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: synthetic-visual
+          path: results/
+          if-no-files-found: error
+          retention-days: 1

@@ -1,0 +1,53 @@
+name: Public Linux reader compatibility
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/linux-readers.yml']
+permissions: {}
+jobs:
+  versions:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check upstream releases without documents or repository access
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir tools
+          cd tools
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 80 "$1" -o "$2"
+            echo "$3  $2" | sha256sum -c -
+          }
+          fetch https://github.com/storytold/deckcraft/releases/download/v0.20.0/deckcraft-0.20.0-linux-x86_64.tar.gz deckcraft-0.20.0-linux-x86_64.tar.gz 3ba276cb994b598aa20dfc3d32aaa39a025deeac59aeaba2c55c120b07d920c8
+          tar -xOzf deckcraft-0.20.0-linux-x86_64.tar.gz deckcraft-0.20.0-linux-x86_64/bin/deckcraft-cli > deckcraft-cli
+          chmod 755 deckcraft-cli
+          fetch https://github.com/storytold/figcraft/releases/download/v0.21.0/figcraft-0.21.0-linux-x86_64.tar.gz figcraft-0.21.0-linux-x86_64.tar.gz 89efe1ee3cfdd1db99afe319428045041509a1dec1e64addcdd3e06662e567b7
+          tar -xOzf figcraft-0.21.0-linux-x86_64.tar.gz figcraft-0.21.0-linux-x86_64/bin/figcraft-cli > figcraft-cli
+          chmod 755 figcraft-cli
+          fetch https://github.com/storytold/gridcraft/releases/download/v0.20.0/gridcraft-0.20.0-linux-x86_64.tar.gz gridcraft-0.20.0-linux-x86_64.tar.gz c990bb81168d50382ac5194b09cb93db4cd37a21ccd517c190f5557f57233165
+          tar -xOzf gridcraft-0.20.0-linux-x86_64.tar.gz gridcraft-0.20.0-linux-x86_64/bin/gridcraft-cli > gridcraft-cli
+          chmod 755 gridcraft-cli
+          fetch https://github.com/storytold/vectorcraft/releases/download/v0.26.0/vectorcraft-0.26.0-linux-x86_64.tar.gz vectorcraft-0.26.0-linux-x86_64.tar.gz 46af105429dbf799e1150123ed19e40c546ecfe2a77a9b790a29b7438ce48691
+          tar -xOzf vectorcraft-0.26.0-linux-x86_64.tar.gz vectorcraft-0.26.0-linux-x86_64/bin/vectorcraft-cli > vectorcraft-cli
+          chmod 755 vectorcraft-cli
+          fetch https://deb.debian.org/debian/pool/main/libv/libvisio/libvisio-tools_0.1.7-1+b5_amd64.deb tools.deb a231a77decd1aacdb4bebe4878afcf10c8412ced7ef0b6d28eee82ca86e804ac
+          fetch https://deb.debian.org/debian/pool/main/libv/libvisio/libvisio-0.1-1_0.1.7-1+b5_amd64.deb reader.deb e30cfdda2fefdb465a43b2de4509a76820cc15831e3250bf445e823fc6883f2a
+          for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
+          sha256sum *-cli usr/bin/vsd2{text,xhtml} 2>/dev/null
+          docker pull debian:trixie-slim
+          base=$(docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}')
+          echo "$base"
+          docker build --build-arg BASE="$base" -t reader-test - <<'BUILD'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends libicu76 librevenge-0.0-0 libxml2 python3-openpyxl python3-pil fonts-liberation
+          BUILD
+          docker run --rm --network none --read-only --tmpfs /tmp --user 65534:65534 -e HOME=/tmp -v "$PWD:/tools:ro" -w /tools reader-test bash -euo pipefail -c '
+            dpkg-query -W | LC_ALL=C sort | sha256sum
+            export LD_LIBRARY_PATH=/tools/usr/lib/x86_64-linux-gnu
+            for f in ./*-cli ./usr/bin/vsd2text ./usr/bin/vsd2xhtml; do timeout 10 "$f" --version; done
+            python3 -B -c "import PIL, openpyxl; print(PIL.__version__,openpyxl.__version__)"
+          '
+          echo "Version checks completed in $SECONDS seconds"

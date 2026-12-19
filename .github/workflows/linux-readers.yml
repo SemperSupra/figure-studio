@@ -36,16 +36,12 @@ jobs:
           fetch https://deb.debian.org/debian/pool/main/libv/libvisio/libvisio-0.1-1_0.1.7-1+b5_amd64.deb reader.deb e30cfdda2fefdb465a43b2de4509a76820cc15831e3250bf445e823fc6883f2a
           for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
           sha256sum *-cli usr/bin/vsd2{text,xhtml} 2>/dev/null
-          docker pull debian:trixie-slim
-          base=$(docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}')
-          echo "$base"
-          docker build --build-arg BASE="$base" -t reader-test - <<'BUILD'
-          ARG BASE
-          FROM ${BASE}
+          docker build -t reader-test - <<'BUILD'
+          FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
           RUN apt-get update -qq && apt-get install -y --no-install-recommends libicu76 librevenge-0.0-0 libxml2 python3-openpyxl python3-pil fonts-liberation
           BUILD
           docker run --rm --network none --read-only --tmpfs /tmp --user 65534:65534 -e HOME=/tmp -v "$PWD:/tools:ro" -w /tools reader-test bash -euo pipefail -c '
-            dpkg-query -W | LC_ALL=C sort | sha256sum
+            dpkg-query -W | LC_ALL=C sort | sha256sum | grep -Fx "263073ba3f19f3b40025f979fb5b39efaa63fbc85972a571ca5c0ae808c5fe83  -"
             export LD_LIBRARY_PATH=/tools/usr/lib/x86_64-linux-gnu
             for f in ./*-cli ./usr/bin/vsd2text ./usr/bin/vsd2xhtml; do timeout 10 "$f" --version; done
             python3 -B -c "import PIL, openpyxl; print(PIL.__version__,openpyxl.__version__)"

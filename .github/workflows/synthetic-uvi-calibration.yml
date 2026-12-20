@@ -1,0 +1,101 @@
+name: Synthetic raster calibration preflight
+on:
+  push:
+    branches: [qa/uvi-calibration-20261221]
+    paths: ['.github/workflows/synthetic-uvi-calibration.yml']
+permissions: {}
+jobs:
+  calibrate:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-calibration-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [chart, map]
+    env:
+      DOMAIN: ${{ matrix.domain }}
+    steps:
+      - name: Run standalone synthetic calibration diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -V
+          cat > probe.py <<'PY'
+          import hashlib,json,math,os
+          domain=os.environ["DOMAIN"]
+          W,H=120,100
+          points=((20,70),(55,50),(90,30))
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def render(points):
+           pixels=bytearray(b"\xff\xff\xff"*(W*H))
+           for x,y in points:
+            for i in range(x-1,x+2):
+             for j in range(y-1,y+2):
+              k=(j*W+i)*3;pixels[k:k+3]=b"\x00\x80\x00"
+           return f"P6\n{W} {H}\n255\n".encode()+pixels
+          def discover(raw):
+           magic,dims,maxval,pixels=raw.split(b"\n",3)
+           w,h=map(int,dims.split());assert magic==b"P6" and maxval==b"255" and len(pixels)==w*h*3
+           remaining={(i%w,i//w) for i in range(w*h) if pixels[3*i:3*i+3]==b"\x00\x80\x00"}
+           centers=[]
+           while remaining:
+            seen={remaining.pop()};stack=list(seen)
+            while stack:
+             x,y=stack.pop()
+             for p in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+              if p in remaining:remaining.remove(p);seen.add(p);stack.append(p)
+            centers.append([sum(x for x,y in seen)/len(seen),sum(y for x,y in seen)/len(seen)])
+           return sorted(centers)
+          def chart(mode,anchors,check):
+           if mode not in ("linear","log10"):return None,"unknown axis model"
+           if len(anchors)!=2 or check is None:return None,"missing independent calibration"
+           (p,a),(q,b)=anchors
+           if p==q or (mode=="log10" and min(a,b,check[1])<=0):return None,"degenerate calibration"
+           conv=lambda v: math.log10(v) if mode=="log10" else v
+           inverse=lambda v:10**v if mode=="log10" else v
+           def apply(y):return inverse(conv(a)+(y-p)/(q-p)*(conv(b)-conv(a)))
+           if not math.isclose(apply(check[0]),check[1],rel_tol=1e-8,abs_tol=1e-8):return None,"independent check mismatch"
+           return lambda pt:[pt[0],round(apply(pt[1]),8)],None
+          def local_map(anchors,check,frame):
+           if frame!="local-arbitrary":return None,"unknown coordinate frame"
+           if len(anchors)!=3 or check is None:return None,"missing independent calibration"
+           (x0,y0,u0,v0),(x1,y1,u1,v1),(x2,y2,u2,v2)=anchors
+           ax,ay,bx,by=x1-x0,y1-y0,x2-x0,y2-y0
+           det=ax*by-ay*bx
+           if det==0:return None,"degenerate calibration"
+           def apply(pt):
+            x,y=pt; s=((x-x0)*by-(y-y0)*bx)/det;t=(ax*(y-y0)-ay*(x-x0))/det
+            return [round(u0+s*(u1-u0)+t*(u2-u0),8),round(v0+s*(v1-v0)+t*(v2-v0),8)]
+           if not all(math.isclose(a,b,rel_tol=1e-8,abs_tol=1e-8) for a,b in zip(apply(check[:2]),check[2:])):return None,"independent check mismatch"
+           return apply,None
+          raw=render(points)
+          located=discover(raw)
+          cases_chart=[
+           ("linear","linear",[(80,0),(20,60)],(50,30)),
+           ("log","log10",[(80,1),(20,1000)],(50,10**1.5)),
+           ("unknown-axis","unknown",[(80,0),(20,60)],(50,30)),
+           ("missing-check","linear",[(80,0),(20,60)],None),
+           ("wrong-check","linear",[(80,0),(20,60)],(50,31)),
+           ("degenerate","linear",[(80,0),(80,60)],(50,30))]
+          anchors=[(0,0,10,20),(100,0,210,-80),(0,100,310,420)]
+          cases_map=[
+           ("affine",anchors,(50,50,260,170),"local-arbitrary"),
+           ("reflect",[(0,0,0,0),(100,0,-100,0),(0,100,0,200)],(50,50,-50,100),"local-arbitrary"),
+           ("unknown-frame",anchors,(50,50,260,170),"unknown"),
+           ("missing-check",anchors,None,"local-arbitrary"),
+           ("wrong-check",anchors,(50,50,261,170),"local-arbitrary"),
+           ("degenerate",[(0,0,0,0),(50,50,50,50),(100,100,100,100)],(50,0,50,0),"local-arbitrary")]
+          rows=[]
+          for case in (cases_chart if domain=="chart" else cases_map):
+           name,*cal=case
+           apply,reason=(chart(*cal) if domain=="chart" else local_map(*cal))
+           rows.append(dict(id=domain+"-"+name,calibration=cal,pixels=located,image_sha256=sha(raw),status="REVIEW" if reason else "OBSERVED",reason=reason,values=None if reason else [apply(p) for p in located],frame="pixel-x/calibrated-y" if domain=="chart" else "local-only",crs=None))
+          assert len(rows)==6 and len({r["id"] for r in rows})==6
+          assert all(r["values"] is None for r in rows if r["status"]=="REVIEW")
+          result=json.dumps(dict(schema=1,domain=domain,rows=rows,scope="exact-color synthetic PPM markers; calibration metadata provided; no automatic axis/anchor or real map recognition"),sort_keys=True,separators=(",",":")).encode()
+          print(result.decode())
+          print("receipt_sha256",sha(result))
+          PY
+          sha256sum probe.py
+          python3 probe.py

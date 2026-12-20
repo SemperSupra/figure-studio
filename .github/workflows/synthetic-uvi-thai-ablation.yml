@@ -1,0 +1,66 @@
+name: Synthetic Thai OCR ablation
+on:
+  push:
+    branches: [qa/uvi-cpu-smoke-20261221]
+    paths: ['.github/workflows/synthetic-uvi-thai-ablation.yml']
+permissions: {}
+jobs:
+  ablation:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-cpu-smoke-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OMP_THREAD_LIMIT: '1'
+    steps:
+      - name: Install public distribution packages and record versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-tha tesseract-ocr-eng python3-pil fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr tesseract-ocr-tha tesseract-ocr-eng python3-pil fonts-noto-core
+      - name: Run paired font, scale and language configuration ablation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          from PIL import Image, ImageDraw, ImageFont, features
+          from pathlib import Path
+          from io import BytesIO
+          import hashlib, json, subprocess, unicodedata
+          labels=("ปริมาณ","ห้อง 12","แผนภาพ")
+          fonts={"sans":Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"),"serif":Path("/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf")}
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          def norm(x): return unicodedata.normalize("NFC",x.strip())
+          rows=[]
+          raqm=features.check_feature("raqm")
+          for family,path in fonts.items():
+              for scale in (1,2):
+                  font=ImageFont.truetype(str(path),38*scale)
+                  for i,label in enumerate(labels):
+                      im=Image.new("RGB",(380*scale,100*scale),"white")
+                      d=ImageDraw.Draw(im)
+                      box=d.textbbox((20*scale,20*scale),label,font=font)
+                      assert 0<=box[0]<box[2]<=im.width and 0<=box[1]<box[3]<=im.height
+                      d.text((20*scale,20*scale),label,font=font,fill="black")
+                      b=BytesIO();im.save(b,format="PNG");data=b.getvalue()
+                      for model in ("tha","tha+eng"):
+                          output=subprocess.run(["tesseract","stdin","stdout","-l",model,"--psm","7"],input=data,capture_output=True,check=True,timeout=15)
+                          actual=norm(output.stdout.decode("utf-8"))
+                          rows.append(dict(id=f"{family}-{scale}-{model}-{i}",family=family,scale=scale,model=model,label=label,actual=actual,exact=actual==norm(label),text_bbox=box,image_sha256=sha(data)))
+          expected={f"{f}-{s}-{m}-{i}" for f in fonts for s in (1,2) for m in ("tha","tha+eng") for i in range(3)}
+          assert len(rows)==len(expected)==24 and {r["id"] for r in rows}==expected
+          for family in fonts:
+              for scale in (1,2):
+                  for i in range(3):
+                      assert len({r["image_sha256"] for r in rows if r["id"] in (f"{family}-{scale}-tha-{i}",f"{family}-{scale}-tha+eng-{i}")})==1
+          summary={f"{f}-{s}-{m}":sum(r["exact"] for r in rows if (r["family"],r["scale"],r["model"])==(f,s,m)) for f in fonts for s in (1,2) for m in ("tha","tha+eng")}
+          models={m:sha((Path("/usr/share/tesseract-ocr/5/tessdata")/(m+".traineddata")).read_bytes()) for m in ("tha","eng")}
+          data=json.dumps(dict(schema=1,scope="three fixed synthetic Thai labels; no holdout",raqm=raqm,font_sha256={k:sha(v.read_bytes()) for k,v in fonts.items()},model_sha256=models,rows=rows,summary=summary),ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(data.decode())
+          print("receipt_sha256",sha(data))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 -B probe.py

@@ -1,0 +1,54 @@
+name: Synthetic Thai native transcript diagnostic
+on:
+  push:
+    branches: [qa/uvi-auto-angle-20261221]
+    paths: ['.github/workflows/synthetic-uvi-thai-transcript.yml']
+permissions: {}
+jobs:
+  transcript:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-auto-angle-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OMP_THREAD_LIMIT: '1'
+    steps:
+      - name: Install public distribution packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-tha python3-pil fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr tesseract-ocr-tha python3-pil fonts-noto-core
+      - name: Compare native and synthetic TSV transcripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          from PIL import Image,ImageDraw,ImageFont,features
+          from pathlib import Path
+          from io import BytesIO
+          import csv,hashlib,json,subprocess,unicodedata
+          fontpath=Path("/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf")
+          font=ImageFont.truetype(str(fontpath),38)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          norm=lambda s:unicodedata.normalize("NFC",s.strip())
+          rows=[]
+          for i,label in enumerate(["พื้นที่ 42","ประตูเหนือ","ขั้นตอนที่เจ็ด"]):
+           im=Image.new("RGB",(500,100),"white")
+           d=ImageDraw.Draw(im);box=d.textbbox((20,20),label,font=font);assert 0<=box[0]<box[2]<=500 and 0<=box[1]<box[3]<=100
+           d.text((20,20),label,font=font,fill="black")
+           b=BytesIO();im.save(b,format="PNG");data=b.getvalue()
+           args=["tesseract","stdin","stdout","-l","tha","--psm","7"]
+           plain=norm(subprocess.run(args,input=data,capture_output=True,check=True,timeout=15).stdout.decode())
+           tsv=subprocess.run(args+["tsv"],input=data,capture_output=True,check=True,timeout=15).stdout.decode()
+           tokens=[norm(r["text"]) for r in csv.DictReader(tsv.splitlines(),delimiter="\t") if r["level"]=="5" and r["text"] and float(r["conf"])>=0]
+           joined=" ".join(tokens)
+           rows.append(dict(id=f"tha-{i}",label=label,image_sha256=sha(data),tokens=tokens,joined=joined,plain=plain,joined_exact=joined==norm(label),plain_exact=plain==norm(label)))
+          receipt=json.dumps(dict(schema=1,rows=rows,raqm=features.check_feature("raqm"),font_sha256=sha(fontpath.read_bytes()),model_sha256=sha(Path("/usr/share/tesseract-ocr/5/tessdata/tha.traineddata").read_bytes())),ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(receipt.decode())
+          print("receipt_sha256",sha(receipt))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 probe.py

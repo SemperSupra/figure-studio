@@ -1,0 +1,81 @@
+name: Synthetic native mathematics structure
+on:
+  push:
+    branches: [qa/uvi-native-math-structure-20261221]
+    paths: ['.github/workflows/synthetic-uvi-native-math-structure.yml']
+permissions: {}
+jobs:
+  classify:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-native-math-structure-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Execute standalone typed structure roundtrip
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -V
+          cat > probe.py <<'PY'
+          import hashlib,json,xml.etree.ElementTree as ET
+          NS="http://www.w3.org/1998/Math/MathML"
+          ET.register_namespace("",NS)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def q(tag):return "{"+NS+"}"+tag
+          leaves={"mi","mn","mo","mtext"}
+          arity={"math":(1,1),"mrow":(1,32),"mfrac":(2,2),"msup":(2,2),"msub":(2,2),"msqrt":(1,1),"mroot":(2,2)}
+          def decode(raw):
+           if len(raw)>4096 or b"<!" in raw:raise ValueError("input envelope")
+           root=ET.fromstring(raw)
+           if root.tag!=q("math"):raise ValueError("root")
+           def visit(e,depth=0):
+            if depth>16 or not e.tag.startswith("{"+NS+"}") or e.attrib:raise ValueError("unsupported")
+            tag=e.tag.split("}",1)[1]
+            if e.tail and e.tail.strip():raise ValueError("mixed content")
+            if tag in leaves:
+             if len(e) or e.text is None or not e.text.strip():raise ValueError("token")
+             return [tag,e.text]
+            if tag not in arity:raise ValueError("unsupported")
+            n=len(e);lo,hi=arity[tag]
+            if not lo<=n<=hi or (e.text and e.text.strip()):raise ValueError("arity or mixed content")
+            return [tag,*[visit(c,depth+1) for c in e]]
+           return visit(root)
+          def render(node):
+           tag,*kids=node
+           e=ET.Element(q(tag))
+           if tag in leaves:e.text=kids[0]
+           else:
+            for c in kids:e.append(render(c))
+           return e
+          def math(s):return ('<math xmlns="'+NS+'">'+s+'</math>').encode()
+          cases=[
+           ("fraction",math("<mfrac><mi>a</mi><mi>b</mi></mfrac>")),
+           ("superscript",math("<msup><mi>x</mi><mn>2</mn></msup>")),
+           ("subscript",math("<msub><mi>x</mi><mn>2</mn></msub>")),
+           ("root",math("<mroot><mi>z</mi><mn>3</mn></mroot>")),
+           ("signed",math("<mrow><mo>−</mo><mn>0.50</mn><mo>+</mo><mi>π</mi></mrow>")),
+           ("literal",math("<mrow><mtext> Größe </mtext><mo>=</mo><mtext>พื้นที่ 42</mtext></mrow>")),
+           ("unsupported",math("<mtable><mtr><mtd><mi>a</mi></mtd></mtr></mtable>")),
+           ("bad-arity",math("<mfrac><mi>a</mi></mfrac>")),
+           ("foreign",math("<mi xmlns='urn:unknown'>a</mi>")),
+           ("mixed",math("<mrow>lost<mi>a</mi></mrow>")),
+           ("attrs",math("<mi mathvariant='bold'>a</mi>")),
+           ("malformed",b"<math"),
+           ("dtd",b"<!DOCTYPE math><math xmlns='http://www.w3.org/1998/Math/MathML'><mi>a</mi></math>"),
+           ("empty-token",math("<mi> </mi>"))
+          ]
+          rows=[]
+          for id,raw in cases:
+           try:
+            tree=decode(raw);out=ET.tostring(render(tree),encoding="utf-8")
+            assert decode(out)==tree
+            rows.append(dict(id=id,status="OBSERVED",source=sha(raw),tree=tree,rendered=out.decode(),rendered_sha=sha(out)))
+           except (ValueError,ET.ParseError) as exc:
+            rows.append(dict(id=id,status="REVIEW",source=sha(raw),tree=None,reason=str(exc)))
+          assert rows[1]["tree"]!=rows[2]["tree"]
+          receipt=dict(schema=1,scope="native synthetic MathML subset structural roundtrip; no OCR or equation solving",rows=rows)
+          raw=json.dumps(receipt,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+          print(raw.decode())
+          print("receipt_sha256",sha(raw))
+          PY
+          sha256sum probe.py
+          python3 probe.py

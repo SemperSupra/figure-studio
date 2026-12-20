@@ -1,0 +1,60 @@
+name: Real-world multilingual ROI OCR diagnostic
+on:
+  push:
+    branches: [qa/uvi-real-ocr-20261221]
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install public OCR and raster dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu tesseract-ocr-tha inkscape python3-pil
+      - name: Verify originals and run fixed ROI diagnostic
+        shell: bash
+        run: |
+          cat > /tmp/real_ocr.py <<'PYCODE'
+          """Public real-figure ROI smoke; sources downloaded, never uploaded."""
+          import hashlib, json, os, pathlib, subprocess, tempfile, unicodedata, urllib.request, csv, io
+          from PIL import Image
+          CASES=[
+           ("en","eng","https://upload.wikimedia.org/wikipedia/commons/8/85/NASA-GISTEMP-Hemispheres.jpg","48c086da3de5a800aff12429f22f68fd1de5b292b79c7793937f7d746b47c260",(3000,2320),"NASA GISTEMP; PD-USGov-NASA; https://commons.wikimedia.org/wiki/File:NASA-GISTEMP-Hemispheres.jpg",[(770,100,2480,240,"Hemispheric Temperature Change"),(860,470,1800,580,"Northern Hemisphere"),(860,650,1800,760,"Southern Hemisphere")]),
+           ("de","deu","https://upload.wikimedia.org/wikipedia/commons/e/e9/Klimadiagramm-metrisch-deutsch-Arnsberg-Deutschland-1961-1990.png","085fb948358e90db7792936efb485112a55b7b37deeb54d59941a2f3e92971df",(1000,685),"JörgM; DWD data; CC BY 2.5 https://creativecommons.org/licenses/by/2.5/ ; https://commons.wikimedia.org/wiki/File:Klimadiagramm-metrisch-deutsch-Arnsberg-Deutschland-1961-1990.png",[(230,28,780,75,"Arnsberg (Nordrhein-Westfalen)/Deutschland"),(755,478,995,504,"Temp.-Jahresmittel"),(755,548,995,572,"Niederschlagssumme")]),
+           ("th","tha","https://upload.wikimedia.org/wikipedia/commons/a/a0/Hydrostatic_equilibrium-th.svg","80e2b1ee8d61423c8c5d87dce400a6e4181f374eb99deb11f38325f9650f5962",(1400,831),"David Bailey/H2g2bob; Thai recreation Watcharakorn; PD worldwide per source page https://commons.wikimedia.org/wiki/File:Hydrostatic_equilibrium-th.svg",[(500,0,855,86,"แรงในทิศลง"),(501,85,1000,164,"เนื่องจากความดัน"),(495,166,958,250,"ของแก๊สด้านบน")]),
+          ]
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def norm(t):return unicodedata.normalize("NFC",t).strip()
+          def main():
+           rows=[]
+           with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            for lang,model,url,digest,size,credit,rois in CASES:
+             # Only fixed public original sources; no redirects to arbitrary hosts.
+             q=urllib.request.Request(url,headers={"User-Agent":"FigureStudio qualification research/0.1 (public figure provenance verification)"})
+             with urllib.request.urlopen(q,timeout=25) as r:
+              assert r.geturl().startswith("https://upload.wikimedia.org/"),"unexpected origin"
+              b=r.read(15_000_001)
+             assert len(b)<=15_000_000 and sha(b)==digest,(lang,"source digest mismatch")
+             p=root/(lang+(".svg" if lang=="th" else ".jpg" if lang=="en" else ".png"));p.write_bytes(b)
+             if lang=="th":
+              raster=root/"th.png";subprocess.run(["inkscape",str(p),"--export-type=png","--export-filename="+str(raster),"--export-width=1400","--export-background=white"],check=True,timeout=60)
+             else:raster=p
+             im=Image.open(raster).convert("RGB");assert im.size==size,(lang,im.size)
+             model_path=pathlib.Path("/usr/share/tesseract-ocr/5/tessdata")/(model+".traineddata")
+             for i,(*box,truth) in enumerate(rois):
+              crop=root/f"{lang}-{i}.png";im.crop(tuple(box)).save(crop)
+              args=["tesseract",str(crop),"stdout","-l",model,"--psm","7"]
+              native=subprocess.check_output(args,stderr=subprocess.DEVNULL,timeout=30).decode()
+              tsv=subprocess.check_output(args+["tsv"],stderr=subprocess.DEVNULL,timeout=30).decode()
+              words=[x for x in csv.DictReader(io.StringIO(tsv),delimiter="\t") if x["level"]=="5" and x["text"].strip()]
+              joined=" ".join(x["text"] for x in words)
+              rows.append(dict(id=f"{lang}-{i}",lang=lang,source_sha256=digest,credit=credit,raster_sha256=sha(raster.read_bytes()),crop_sha256=sha(crop.read_bytes()),model_sha256=sha(model_path.read_bytes()),bbox=box,truth=truth,native=norm(native),tsv_join=norm(joined),n_words=len(words),native_exact=norm(native)==norm(truth),tsv_exact=norm(joined)==norm(truth)))
+            doc={"scope":"three real figures, three visually sampled regions each, provisional references; not full-figure or production qualification","renderer":subprocess.check_output(["inkscape","--version"]).decode().strip(),"tesseract":subprocess.check_output(["tesseract","--version"]).decode().splitlines()[0],"source_sha256":sha(pathlib.Path(__file__).read_bytes()),"rows":rows}
+            payload=json.dumps(doc,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            print("REAL_RECEIPT_SHA256 "+sha(payload.encode()))
+            print("REAL_RECEIPT "+payload)
+          if __name__=="__main__":main()
+          PYCODE
+          /usr/bin/python3 /tmp/real_ocr.py

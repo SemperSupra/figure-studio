@@ -1,0 +1,84 @@
+name: Synthetic multilingual OCR CPU smoke
+on:
+  push:
+    branches: [qa/uvi-cpu-smoke-20261221]
+    paths: ['.github/workflows/synthetic-uvi-cpu.yml']
+permissions: {}
+jobs:
+  labels:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-cpu-smoke-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        lang: [eng, deu, tha]
+    env:
+      OCR_LANG: ${{ matrix.lang }}
+      OMP_THREAD_LIMIT: '1'
+    steps:
+      - name: Install public distribution packages and record versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$OCR_LANG" in eng|deu|tha) ;; *) exit 2 ;; esac
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr "tesseract-ocr-$OCR_LANG" python3-pil fonts-dejavu-core fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr "tesseract-ocr-$OCR_LANG" python3-pil fonts-dejavu-core fonts-noto-core
+      - name: Generate self-authored labels and compare raw versus known-angle rotation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          import hashlib, json, os, subprocess, sys, unicodedata
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+          from io import BytesIO
+          
+          labels = {
+              "eng": ("Pump A", "Flow 12", "Room B"),
+              "deu": ("Überprüfung", "Menge 12", "Raum B"),
+              "tha": ("ปริมาณ", "ห้อง 12", "แผนภาพ"),
+          }
+          lang = os.environ.get("OCR_LANG", "eng")
+          if lang not in labels:
+              raise ValueError("unsupported language")
+          font_path = Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf" if lang == "tha" else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+          font = ImageFont.truetype(str(font_path), 38)
+          model = Path("/usr/share/tesseract-ocr/5/tessdata") / (lang + ".traineddata")
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          def png(image):
+              s = BytesIO()
+              image.save(s, format="PNG")
+              return s.getvalue()
+          def norm(s):
+              return unicodedata.normalize("NFC", s.strip())
+          rows = []
+          for i, truth in enumerate(labels[lang]):
+              src = Image.new("RGB", (380, 100), "white")
+              ImageDraw.Draw(src).text((20, 20), truth, font=font, fill="black")
+              for angle in (0, 90, -90):
+                  raster = src.rotate(angle, expand=True)
+                  for mode, image in (("raw", raster), ("oracle", raster.rotate(-angle, expand=True))):
+                      data = png(image)
+                      proc = subprocess.run(["tesseract","stdin","stdout","-l",lang,"--psm","7"], input=data, capture_output=True, timeout=15, check=True)
+                      actual = norm(proc.stdout.decode("utf-8"))
+                      rows.append({"id":f"{lang}-{i}-{angle}-{mode}", "label":truth, "angle":angle, "mode":mode, "actual":actual, "exact":actual==norm(truth), "png_sha256":digest(data)})
+          expected = {f"{lang}-{i}-{a}-{m}" for i in range(3) for a in (0,90,-90) for m in ("raw","oracle")}
+          assert len(rows) == len(expected) and {r["id"] for r in rows} == expected
+          assert all(r["exact"] == (norm(r["actual"]) == norm(r["label"])) for r in rows)
+          for i in range(3):
+              corrected = [r for r in rows if r["id"].startswith(f"{lang}-{i}-") and r["mode"]=="oracle"]
+              assert len({r["png_sha256"] for r in corrected}) == 1, "oracle rotation must restore identical pixels"
+          summary = {m: {"exact":sum(r["exact"] for r in rows if r["mode"]==m), "n":sum(r["mode"]==m for r in rows)} for m in ("raw","oracle")}
+          receipt = {"schema":1,"scope":"synthetic label smoke; oracle orientation, not automatic detection","language":lang,"candidate":"tesseract psm7","font_sha256":digest(font_path.read_bytes()),"model_sha256":digest(model.read_bytes()),"summary":summary,"rows":rows}
+          encoded = json.dumps(receipt, sort_keys=True, ensure_ascii=False, separators=(",",":")).encode()
+          print(encoded.decode())
+          print("receipt_sha256",digest(encoded))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 -B probe.py

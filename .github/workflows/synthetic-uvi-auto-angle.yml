@@ -1,0 +1,83 @@
+name: Synthetic automatic right-angle diagnostic
+on:
+  push:
+    branches: [qa/uvi-auto-angle-20261221]
+    paths: ['.github/workflows/synthetic-uvi-auto-angle.yml']
+permissions: {}
+jobs:
+  angle:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-auto-angle-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [eng, deu, tha]
+    env:
+      OMP_THREAD_LIMIT: '1'
+      LANGUAGE: ${{ matrix.lang }}
+    steps:
+      - name: Install public distribution packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+      - name: Run confidence selection with abstention
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          from PIL import Image,ImageDraw,ImageFont,features
+          from pathlib import Path
+          from io import BytesIO
+          import csv, hashlib, json, os, subprocess, unicodedata
+          lang=os.environ["LANGUAGE"]
+          labels={"eng":["Area 42","North gate","Phase seven"],"deu":["Fläche 42","Nördliches Tor","Phase sieben"],"tha":["พื้นที่ 42","ประตูเหนือ","ขั้นตอนที่เจ็ด"]}[lang]
+          fontpath=Path("/usr/share/fonts/truetype/noto/"+("NotoSerifThai-Regular.ttf" if lang=="tha" else "NotoSans-Regular.ttf"))
+          font=ImageFont.truetype(str(fontpath),38)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          norm=lambda s:unicodedata.normalize("NFC",s.strip())
+          def png(im):
+           b=BytesIO(); im.save(b,format="PNG");return b.getvalue()
+          def infer(im):
+           raw=subprocess.run(["tesseract","stdin","stdout","-l",lang,"--psm","7","tsv"],input=png(im),capture_output=True,check=True,timeout=15).stdout.decode()
+           words=[(norm(r["text"]),float(r["conf"])) for r in csv.DictReader(raw.splitlines(),delimiter="\t") if r["level"]=="5" and r["text"] and float(r["conf"])>=0]
+           return {"text":" ".join(w[0] for w in words),"confidence":round(sum(w[1] for w in words)/len(words),5) if words else None}
+          def select(candidates):
+           ranked=sorted((c for c in candidates if c["confidence"] is not None),key=lambda c:(-c["confidence"],c["turn"]))
+           if not ranked or ranked[0]["confidence"]<50:return None
+           if len(ranked)>1 and ranked[0]["confidence"]-ranked[1]["confidence"]<10:return None
+           return ranked[0]["turn"]
+          angles=(0,90,180,270)
+          rows=[]
+          for i,label in enumerate(labels):
+           upright=Image.new("RGB",(500,100),"white")
+           d=ImageDraw.Draw(upright); box=d.textbbox((20,20),label,font=font);assert 0<=box[0]<box[2]<=500 and 0<=box[1]<box[3]<=100
+           d.text((20,20),label,font=font,fill="black")
+           for angle in angles:
+            inp=upright.rotate(angle,expand=True)
+            candidates=[]
+            for turn in angles:
+             im=inp.rotate(turn,expand=True)
+             candidates.append(dict(turn=turn,image_sha256=sha(png(im)),**infer(im)))
+            oracle=(-angle)%360
+            assert candidates[angles.index(oracle)]["image_sha256"]==sha(png(upright))
+            selected=select(candidates)
+            rows.append(dict(id=f"{lang}-{i}-{angle}",label=label,angle=angle,oracle=oracle,chosen=selected,candidates=candidates))
+          def summarize(rows):
+           chosen=[r for r in rows if r["chosen"] is not None]
+           return dict(cases=len(rows),selected=len(chosen),correct_angle=sum(r["chosen"]==r["oracle"] for r in chosen),selected_exact=sum(r["candidates"][angles.index(r["chosen"])]["text"]==norm(r["label"]) for r in chosen),raw_exact=sum(r["candidates"][0]["text"]==norm(r["label"]) for r in rows),oracle_exact=sum(r["candidates"][angles.index(r["oracle"])]["text"]==norm(r["label"]) for r in rows))
+          assert select([dict(turn=0,confidence=70),dict(turn=90,confidence=65)]) is None
+          assert select([dict(turn=90,confidence=82),dict(turn=0,confidence=60)])==90
+          assert select([dict(turn=0,confidence=49)]) is None
+          assert len(rows)==len({r["id"] for r in rows})==12
+          data=json.dumps(dict(schema=1,language=lang,rows=rows,summary=summarize(rows),raqm=features.check_feature("raqm"),font_sha256=sha(fontpath.read_bytes()),model_sha256=sha((Path("/usr/share/tesseract-ocr/5/tessdata")/(lang+".traineddata")).read_bytes())),ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(data.decode())
+          print("receipt_sha256",sha(data))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 probe.py

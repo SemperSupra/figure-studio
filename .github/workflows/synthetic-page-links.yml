@@ -1,0 +1,99 @@
+name: Synthetic page link QA
+on:
+  push:
+    branches: [qa/synthetic-page-links-20261221]
+    paths: ['.github/workflows/synthetic-page-links.yml']
+permissions: {}
+jobs:
+  diagnostic:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/synthetic-page-links-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Run standalone synthetic toy package diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -V
+          cat > probe.py <<'PY'
+          import hashlib,io,json,zipfile,xml.etree.ElementTree as ET
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def build(index,rels,parts,duplicate=None):
+              out=io.BytesIO()
+              with zipfile.ZipFile(out,"w") as z:
+                  def add(name,body):
+                      info=zipfile.ZipInfo(name,(2000,1,1,0,0,0))
+                      z.writestr(info,body)
+                  root=ET.Element("pages")
+                  for key,link in index:ET.SubElement(root,"page",id=key,rel=link)
+                  add("index.xml",ET.tostring(root))
+                  root=ET.Element("links")
+                  for key,target in rels:ET.SubElement(root,"link",id=key,target=target)
+                  add("links.xml",ET.tostring(root))
+                  for name,data in parts:add(name,data)
+                  if duplicate:add(duplicate,b"<body>A</body>")
+              return out.getvalue()
+          def inspect(raw):
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  names=z.namelist()
+                  if len(names)!=len(set(names)):raise ValueError("duplicate-part")
+                  p,l=ET.fromstring(z.read("index.xml")),ET.fromstring(z.read("links.xml"))
+                  if p.tag!="pages" or l.tag!="links":raise ValueError("root")
+                  rel={}
+                  for node in l:
+                      if node.tag!="link" or set(node.attrib)!={"id","target"}:raise ValueError("link-shape")
+                      ident,target=node.attrib["id"],node.attrib["target"]
+                      if ident in rel:raise ValueError("duplicate-link")
+                      if target not in names or not target.startswith("pages/") or target.count("/")!=1:raise ValueError("missing-target")
+                      rel[ident]=target
+                  page={}
+                  used=set()
+                  for node in p:
+                      if node.tag!="page" or set(node.attrib)!={"id","rel"}:raise ValueError("page-shape")
+                      ident,link=node.attrib["id"],node.attrib["rel"]
+                      if ident in page:raise ValueError("duplicate-page")
+                      if link not in rel or link in used:raise ValueError("missing-or-shared-link")
+                      used.add(link)
+                      body=ET.fromstring(z.read(rel[link]))
+                      if body.tag!="body" or body.attrib or list(body):raise ValueError("body-shape")
+                      page[ident]=body.text
+                  if used!=set(rel) or len(set(rel.values()))!=len(rel):raise ValueError("orphan-or-shared-target")
+                  if set(names)!={"index.xml","links.xml",*rel.values()}:raise ValueError("orphan-part")
+                  return page
+          idx=[("p1","r1"),("p2","r2")]
+          links=[("r1","pages/a.xml"),("r2","pages/b.xml")]
+          parts=[("pages/a.xml",b"<body>alpha</body>"),("pages/b.xml",b"<body>beta</body>")]
+          base=build(idx,links,parts)
+          fixtures=[
+           ("same",idx,links,parts,None),
+           ("reordered",idx[::-1],links[::-1],parts[::-1],None),
+           ("rename", [("p1","q9"),("p2","q8")],[("q9","pages/new1.xml"),("q8","pages/new2.xml")],[("pages/new1.xml",parts[0][1]),("pages/new2.xml",parts[1][1])],None),
+           ("swapped",idx,[("r1","pages/b.xml"),("r2","pages/a.xml")],parts,None),
+           ("edited",idx,links,[parts[0],("pages/b.xml",b"<body>changed</body>")],None),
+           ("missing-link",idx,links[:1],parts,None),
+           ("missing-target",idx,links,parts[:1],None),
+           ("duplicate-page",[idx[0],("p1","r2")],links,parts,None),
+           ("duplicate-link",idx,links+[links[0]],parts,None),
+           ("orphan-link",idx,links+[("r3","pages/c.xml")],parts+[("pages/c.xml",b"<body>extra</body>")],None),
+           ("orphan-part",idx,links,parts+[("pages/c.xml",b"<body>extra</body>")],None),
+           ("duplicate-part",idx,links,parts,"pages/a.xml"),
+           ("shared-target",idx,[("r1","pages/a.xml"),("r2","pages/a.xml")],parts[:1],None),
+           ("bad-body",idx,links,[parts[0],("pages/b.xml",b"<bad/>")],None),
+           ]
+          rows=[]
+          original=inspect(base)
+          for name,i,r,p,d in fixtures:
+              raw=build(i,r,p,d)
+              try:
+                  graph=inspect(raw)
+                  row={"id":name,"status":"MATCH" if graph==original else "REVIEW","changed":sorted(k for k in graph.keys()|original.keys() if graph.get(k)!=original.get(k)),"reason":None}
+              except (ValueError,ET.ParseError,KeyError,zipfile.BadZipFile) as ex:
+                  row={"id":name,"status":"INVALID","changed":None,"reason":str(ex)}
+              row["package_sha256"]=sha(raw)
+              rows.append(row)
+          receipt=json.dumps({"scope":"toy ZIP/XML page association only; no native or OPC conformance claim","base_sha256":sha(base),"rows":rows},sort_keys=True,separators=(",",":")).encode()
+          print(receipt.decode())
+          print("receipt_sha256",sha(receipt))
+          PY
+          sha256sum probe.py
+          python3 probe.py

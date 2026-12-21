@@ -1,0 +1,211 @@
+name: Synthetic compound association and structural diagnostic
+on:
+  push:
+    branches: ['rdte/synthetic-compound-associations-20261221']
+    paths: ['.github/workflows/synthetic-compound-associations.yml']
+permissions: {}
+jobs:
+  witness:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-compound-associations-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [association, tika-qpdf]
+    steps:
+      - name: Install pinned public reader wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/fixture-env"
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip check
+          "$RUNNER_TEMP/fixture-env/bin/python" -c 'import sys,pypdf,pymupdf; print(sys.version,pypdf.__version__,pymupdf.VersionBind)'
+      - name: Inspect PDF associations and collection using two readers
+        if: matrix.arm == 'association'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          """Public synthetic PDF attachment/association/collection reference witness."""
+          import hashlib,io,json,re
+          from pypdf import PdfWriter,PdfReader
+          from pypdf.generic import NameObject,ArrayObject,DictionaryObject,TextStringObject
+          import pymupdf
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          def write(w):
+              f=io.BytesIO();w.write(f);return f.getvalue()
+          def fixture(label):
+              w=PdfWriter();w.pdf_header="%PDF-2.0";p=w.add_blank_page(200,200)
+              w.add_metadata({"/Title":label})
+              payload=label.encode()
+              a=w.add_attachment("source.txt",payload);b=w.add_attachment("data.txt",payload)
+              a.associated_file_relationship=NameObject("/Source");b.associated_file_relationship=NameObject("/Data")
+              ar=a.pdf_object.indirect_reference;br=b.pdf_object.indirect_reference
+              w.root_object[NameObject("/AF")]=ArrayObject([ar])
+              p[NameObject("/AF")]=ArrayObject([ar,br])
+              w.root_object[NameObject("/Collection")]=DictionaryObject({
+                  NameObject("/Type"):NameObject("/Collection"),NameObject("/View"):NameObject("/D"),
+                  NameObject("/D"):TextStringObject("source.txt")})
+              return write(w),digest(payload)
+          def pypdf_inventory(blob):
+              r=PdfReader(io.BytesIO(blob));root=r.trailer["/Root"];page=r.pages[0]
+              def associations(owner):
+                  acc=[]
+                  for ref in owner.get("/AF",[]):
+                      fs=ref.get_object()
+                      acc.append([str(fs["/F"]),str(fs["/AFRelationship"]),
+                          digest(fs["/EF"]["/F"].get_object().get_data())])
+                  return acc
+              collection=root.get("/Collection")
+              return {"title":r.metadata.title if r.metadata else None,
+                      "named":sorted([n,digest(v)] for n,vals in r.attachments.items() for v in vals),
+                      "root_af":associations(root),"page_af":associations(page),
+                      "collection":str(collection.get("/D")) if collection else None}
+          def pymupdf_inventory(blob):
+              with pymupdf.open(stream=blob,filetype="pdf") as r:
+                  cat=r.pdf_catalog();page=r[0].xref
+                  def associations(owner):
+                      typ,s=r.xref_get_key(owner,"AF")
+                      if typ=="null":return []
+                      assert typ=="array"
+                      refs=re.findall(r"(\d+)\s+\d+\s+R",s)
+                      acc=[]
+                      for x in refs:
+                          x=int(x)
+                          _,name=r.xref_get_key(x,"F")
+                          _,rel=r.xref_get_key(x,"AFRelationship")
+                          _,stream=r.xref_get_key(x,"EF/F")
+                          match=re.fullmatch(r"(\d+)\s+\d+\s+R",stream)
+                          assert match
+                          acc.append([name,rel,digest(r.xref_stream(int(match[1])))])
+                      return acc
+                  typ,default=r.xref_get_key(cat,"Collection/D")
+                  return {"title":r.metadata.get("title") or None,
+                          "named":sorted([n,digest(r.embfile_get(n))] for n in r.embfile_names()),
+                          "root_af":associations(cat),"page_af":associations(page),
+                          "collection":default if typ!="null" else None}
+          def oracle(blob,expected):
+              a=pypdf_inventory(blob);b=pymupdf_inventory(blob)
+              assert a==b==expected,(a,b,expected)
+          for locale,label in (("en","Example exhibit"),("de","Beispiel Ausstellung"),("th","ตัวอย่างนิทรรศการ")):
+              source,dig=fixture(label)
+              expected={"title":label,"named":[["data.txt",dig],["source.txt",dig]],
+                        "root_af":[["source.txt","/Source",dig]],
+                        "page_af":[["source.txt","/Source",dig],["data.txt","/Data",dig]],
+                        "collection":"source.txt"}
+              oracle(source,expected)
+              w=PdfWriter(clone_from=PdfReader(io.BytesIO(source)));w.add_metadata({"/Title":"Update "+label})
+              derivative=write(w)
+              oracle(derivative,{**expected,"title":"Update "+label})
+              w=PdfWriter();w.add_page(PdfReader(io.BytesIO(source)).pages[0])
+              page_only=write(w)
+              a=pypdf_inventory(page_only);b=pymupdf_inventory(page_only)
+              assert a["named"]==b["named"]==[] and a["root_af"]==b["root_af"]==[] and a["collection"]==b["collection"]==None
+              assert a["page_af"]==b["page_af"]==expected["page_af"],(a,b)
+              print(json.dumps({"locale":locale,"named_occurrences":2,"unique_payloads":1,"association_edges":3,
+                    "clone_preserved":True,"page_copy_named_occurrences":0,"page_copy_catalog_edges":0,
+                    "page_copy_page_edges":2,"collection_lost_on_page_copy":True},ensure_ascii=False))
+          print("ASSOCIATION_WITNESS_PASS")
+          PY
+      - name: Acquire qpdf and SHA512-pinned public Tika distribution
+        if: matrix.arm == 'tika-qpdf'
+        run: |
+          set -euo pipefail
+          if ! command -v qpdf >/dev/null; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=30 update -qq
+            version=$(apt-cache policy qpdf | awk '/Candidate:/ {print $2}')
+            test -n "$version"; test "$version" != "(none)"
+            sudo apt-get install -y --no-install-recommends "qpdf=$version"
+          fi
+          qpdf --version
+          dpkg-query -W qpdf || true
+          cd "$RUNNER_TEMP"
+          curl -fL --max-time 120 --max-filesize 300000000 https://dlcdn.apache.org/tika/4.3.0/tika-app-4.3.0.zip -o tika-app-4.3.0.zip
+          echo 'f5a54606a384f9658c33227630e7daa40589cfc74d852749c726a8bfbbcf6bb6566f4cb77880c1697b7e0eed3f1d5fa510bb1ffc9249793282b8239513036a61  tika-app-4.3.0.zip' | sha512sum -c -
+          unzip -q tika-app-4.3.0.zip -d tika
+          jar=$(find "$RUNNER_TEMP/tika" -type f -name 'tika-app-4.3.0.jar' -print -quit)
+          test -n "$jar"
+          echo "TIKA_JAR=$jar" >> "$GITHUB_ENV"
+          java -version
+          java -jar "$jar" --version
+      - name: Compare original and normalized synthetic document inventory
+        if: matrix.arm == 'tika-qpdf'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          """Public synthetic diagnostic; structural validity is not PDF standards conformance."""
+          import collections,hashlib,io,json,os,pathlib,subprocess,tempfile
+          from pypdf import PdfWriter,PdfReader
+          import pymupdf
+          JAR=os.environ["TIKA_JAR"]
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          def pdf(author,title,children):
+              if author=="pypdf":
+                  w=PdfWriter();w.add_blank_page(200,200);w.add_metadata({"/Title":title})
+                  for n,b in children:w.add_attachment(n,b)
+                  out=io.BytesIO();w.write(out);return out.getvalue()
+              with pymupdf.open() as w:
+                  w.new_page(width=200,height=200);w.set_metadata({"title":title})
+                  for n,b in children:w.embfile_add(n,b,filename=n,ufilename=n)
+                  return w.tobytes()
+          def tree(b,reader,prefix=()):
+              if reader=="pypdf":
+                  r=PdfReader(io.BytesIO(b));children=[(n,v) for n,vals in r.attachments.items() for v in vals]
+              else:
+                  with pymupdf.open(stream=b,filetype="pdf") as r:
+                      children=[(r.embfile_info(i)["name"],r.embfile_get(i)) for i in range(r.embfile_count())]
+              rows=[]
+              for n,v in children:
+                  p=prefix+(n,);rows.append((p,digest(v)))
+                  if v.startswith(b"%PDF-"):rows.extend(tree(v,reader,p))
+              return sorted(rows)
+          def qcheck(p):
+              q=subprocess.run(["qpdf","--check",str(p)],capture_output=True,text=True,timeout=15)
+              return {"exit":q.returncode,"stdout":q.stdout[-800:],"stderr":q.stderr[-800:]}
+          def scalar(v):return v[0] if isinstance(v,list) and v else v
+          def tika(p,filenames):
+              c=subprocess.run(["java","-Xmx512m","-jar",JAR,"-J","-t","--maxEmbeddedDepth=8",
+                                "--maxEmbeddedCount=32","--digest=sha256",str(p)],
+                               capture_output=True,text=True,timeout=60,check=True)
+              rows=json.loads(c.stdout);names=collections.Counter();observed=[]
+              for x in rows:
+                  n=scalar(x.get("tk:resource-name"));path=scalar(x.get("tk:embedded-id-path"));dg=scalar(x.get("tk:digest:SHA-256"))
+                  if n in filenames or n=="notes.txt":names[n]+=1
+                  observed.append({"name":n,"path":path,"type":scalar(x.get("Content-Type")),"digest":dg})
+              ex={**{n:1 for n in filenames},"notes.txt":len(filenames)}
+              return {"expected":ex,"observed":dict(names),"exact_name_roster":ex==names,"all_rows":observed,
+                      "parser_diagnostics":c.stderr[-1500:]}
+          def main():
+              ver=subprocess.run(["qpdf","--version"],check=True,capture_output=True,text=True).stdout.strip()
+              print("QPDF_VERSION",ver)
+              total=0;native=0;matched=0
+              with tempfile.TemporaryDirectory() as td:
+                  for author in ("pypdf","pymupdf"):
+                      leaf=b"Example note\n";inner=pdf(author,"Example",[("notes.txt",leaf)])
+                      innerpath=pathlib.Path(td)/(author+"-inner.pdf");innerpath.write_bytes(inner)
+                      innercheck=qcheck(innerpath)
+                      for multiplicity in (1,2):
+                          names=["a.pdf","b.pdf"][:multiplicity]
+                          root=pdf(author,"Example",[(n,inner) for n in names])
+                          expected=sorted([((n,),digest(inner)) for n in names]+[((n,"notes.txt"),digest(leaf)) for n in names])
+                          p=pathlib.Path(td)/(author+str(multiplicity)+".pdf");p.write_bytes(root)
+                          normalized=p.with_suffix(".normalized.pdf")
+                          q=subprocess.run(["qpdf","--object-streams=disable","--stream-data=preserve",str(p),str(normalized)],
+                                           capture_output=True,text=True,timeout=15)
+                          print(json.dumps({"author":author,"multiplicity":multiplicity,"rewrite_exit":q.returncode,
+                                            "rewrite_diagnostics":q.stderr[-1000:],"inner_check_exit":innercheck["exit"]}))
+                          assert q.returncode in (0,3) and normalized.is_file(),"normalization unavailable"
+                          for variant,path in (("original",p),("normalized",normalized)):
+                              b=path.read_bytes()
+                              exact=tree(b,"pypdf")==expected and tree(b,"pymupdf")==expected
+                              result=tika(path,names)
+                              check=qcheck(path)
+                              print(json.dumps({"author":author,"multiplicity":multiplicity,"variant":variant,
+                                   "root_digest":digest(b),"qpdf_check":check,"native_roster_exact":exact,**result}))
+                              total+=1;native+=int(exact);matched+=int(result["exact_name_roster"])
+              print(json.dumps({"diagnostic_cases":total,"native_rosters_exact":native,"tika_name_rosters_exact":matched}))
+              assert total==8 and native==8,"native preservation oracle mismatch"
+              print("QPDF_TIKA_DIAGNOSTIC_COMPLETE_NOT_PARSER_QUALIFICATION")
+          if __name__=="__main__":main()
+          PY

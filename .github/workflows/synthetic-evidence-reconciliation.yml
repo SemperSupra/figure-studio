@@ -1,4 +1,4 @@
-name: Synthetic native locator boundary witness
+name: Synthetic Unicode evidence identity witness
 on:
   push:
     branches: ['rdte/synthetic-compound-readers-20261221']
@@ -13,47 +13,31 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        arm: [text, mail]
+        arm: [canonical, compatibility]
     steps:
-      - name: Execute independent fictional boundary checks
+      - name: Test generic text and exact occurrence identity separately
         env:
           ARM: ${{ matrix.arm }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import csv, hashlib, io, json, os
-          from email.message import EmailMessage
-          from email.parser import BytesParser
-          from email import policy
-          h=lambda b:hashlib.sha256(b).hexdigest()
-          n=neg=0
-          for label in ('Exhibit','Ausstellung','นิทรรศการ'):
-              if os.environ['ARM']=='text':
-                  raw=('name,notes\r\n"'+label+'","line one\r\nline two"\r\n').encode()
-                  rows=list(csv.reader(io.StringIO(raw.decode(),newline=''),strict=True))
-                  assert rows==[['name','notes'],[label,'line one\r\nline two']]
-                  assert len(raw.splitlines())==3 and len(rows)==2
-                  assert h(raw)!=h(raw.replace(b'\r\n',b'\n'))
-                  for broken in (b'"unfinished', b'\xff'):
-                      try: list(csv.reader(io.StringIO(broken.decode(),newline=''),strict=True))
-                      except (csv.Error,UnicodeError): neg+=1
-                      else: raise AssertionError('bad input accepted')
-              else:
-                  m=EmailMessage();m.set_content(label)
-                  m.add_attachment(b'same',maintype='application',subtype='octet-stream',filename='one.bin')
-                  child=EmailMessage();child.set_content('nested message')
-                  m.add_attachment(child)
-                  m.add_attachment(b'same',maintype='application',subtype='octet-stream',filename='two.bin')
-                  raw=m.as_bytes()
-                  parsed=BytesParser(policy=policy.default).parsebytes(raw)
-                  parts=list(parsed.iter_parts())
-                  assert len(parts)==4 and parts[2].get_content_type()=='message/rfc822'
-                  assert parts[1].get_filename()!=parts[3].get_filename()
-                  assert h(parts[1].get_payload(decode=True))==h(parts[3].get_payload(decode=True))
-                  # Full walk enters nested RFC822; direct root parts do not.
-                  assert len(list(parsed.walk()))==6 and len(parts)==4
-                  assert parts[2].get_payload(decode=True) is None
-                  neg+=2
-              n+=1
-          print(json.dumps({'arm':os.environ['ARM'],'locale_cases':n,'boundary_controls':neg}))
+          import hashlib, json, os, unicodedata as u
+          h=lambda s:hashlib.sha256(s.encode()).hexdigest()
+          n=0
+          if os.environ['ARM']=='canonical':
+              for a,b in [('Café','Cafe\u0301'),('Müller','Mu\u0308ller'),('Tiếng','Tie\u0302\u0301ng')]:
+                  assert a!=b and h(a)!=h(b) and u.normalize('NFC',a)==u.normalize('NFC',b)
+                  rows={(project,occ,locator,h(label)) for project,occ,locator,label in
+                        [('one','a','row:1',a),('one','b','row:1',b),('two','a','row:1',a)]}
+                  assert len(rows)==3
+                  n+=1
+          else:
+              for a,b,fold in [('Ａ','A','NFKC'),('กำ','ก\u0e4d\u0e32','NFKC'),('Straße','Strasse','casefold')]:
+                  assert a!=b and h(a)!=h(b) and u.normalize('NFC',a)!=u.normalize('NFC',b)
+                  fn=(lambda v:v.casefold()) if fold=='casefold' else (lambda v:u.normalize('NFKC',v))
+                  assert fn(a)==fn(b)
+                  # Display matching is not a native locator or source-occurrence match.
+                  assert {('source',a),('source',b)}!= {('source',fn(a))}
+                  n+=1
+          print(json.dumps({'arm':os.environ['ARM'],'pairs_checked':n,'original_byte_distinctions':n,'normalized_collisions':n,'unicode_db':u.unidata_version}))
           PY

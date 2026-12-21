@@ -1,0 +1,95 @@
+name: Synthetic hosted transport parity
+on:
+  push:
+    branches: [qa/synthetic-hosted-transport-20261221]
+    paths: ['.github/workflows/synthetic-hosted-transport.yml']
+permissions: {}
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Execute isolated self-authored transport probe
+        shell: bash
+        run: |
+          cat > probe.py <<'PY'
+          from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+          import hashlib,json,os,pathlib,subprocess,tempfile,threading,urllib.request,shutil
+          from html.parser import HTMLParser
+          def compact(o): return json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          original={"id":"obj-17","x":11,"label":"Größe กข"}
+          def make_app(model,mode):
+              return ('<!doctype html><meta charset="utf-8"><title>Toy hosted preview</title>'
+                '<script id="model" type="application/json">'+compact(model)+'</script>'
+                '<pre id="result">pending</pre><svg width="100" height="60" xmlns="http://www.w3.org/2000/svg"><rect id="shape" y="12" width="30" height="20"/></svg>'
+                '<script>const mode='+compact(mode)+';const m=JSON.parse(document.querySelector("#model").textContent);'
+                'if(mode==="hosted")m.x+=4;document.querySelector("#shape").setAttribute("x",String(m.x));'
+                'document.querySelector("#result").textContent=JSON.stringify({mode:modelMode(),model:m,'
+                'renderedX:Number(document.querySelector("#shape").getAttribute("x"))});function modelMode(){return mode}</script>').encode()
+          app=make_app(original,"hosted")
+          version={"revision":"fixture-1","sha256":sha(app)}
+          hits=[]
+          class Host(BaseHTTPRequestHandler):
+              def log_message(self,*a): pass
+              def do_GET(self):
+                  hits.append(self.path)
+                  docs={"/workbench/":(app,"text/html; charset=utf-8"),"/version.json":(compact(version).encode(),"application/json")}
+                  if self.path not in docs:
+                      self.send_response(404);self.end_headers();return
+                  payload,mime=docs[self.path]
+                  self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Cache-Control","private, no-store")
+                  self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload)
+          class Result(HTMLParser):
+              def __init__(self): super().__init__();self.active=False;self.parts=[]
+              def handle_starttag(self,t,a):
+                  if t=="pre" and ("id","result") in a:self.active=True
+              def handle_endtag(self,t):
+                  if t=="pre":self.active=False
+              def handle_data(self,d):
+                  if self.active:self.parts.append(d)
+              def finish(self,s):self.feed(s);return json.loads("".join(self.parts))
+          def fetch(url):
+              with urllib.request.urlopen(url,timeout=10) as r:
+                  return r.read(),r.headers["Cache-Control"],r.status
+          def chrome(url,profile):
+              browser=shutil.which("google-chrome")
+              if not browser:raise RuntimeError("Google Chrome missing")
+              v=subprocess.run([browser,"--version"],capture_output=True,text=True,timeout=15,check=True)
+              p=subprocess.run([browser,"--headless=new","--disable-gpu","--disable-dev-shm-usage","--user-data-dir="+str(profile),"--dump-dom",url],capture_output=True,text=True,timeout=40)
+              if p.returncode:raise RuntimeError("Chrome exit "+str(p.returncode)+" "+p.stderr[-350:])
+              return Result().finish(p.stdout),v.stdout.strip()
+          def gate(v,body):
+              return v.get("revision")=="fixture-1" and v.get("sha256")==sha(body)
+          server=ThreadingHTTPServer(("127.0.0.1",0),Host)
+          thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+          base="http://127.0.0.1:"+str(server.server_port)
+          with tempfile.TemporaryDirectory() as tmp:
+              path=pathlib.Path(tmp)
+              try:
+                  vb,vc,vs=fetch(base+"/version.json")
+                  raw,cache,status=fetch(base+"/workbench/")
+                  live,v=chrome(base+"/workbench/",path/"hosted-profile")
+                  after,ac,ast=fetch(base+"/workbench/")
+                  assert live=={"mode":"hosted","model":{"id":"obj-17","x":15,"label":"Größe กข"},"renderedX":15}
+                  assert raw==after==app and status==vs==ast==200
+                  assert cache==vc==ac=="private, no-store"
+                  actual=json.loads(vb)
+                  controls={"exact":gate(actual,raw),"wrong_revision":gate(dict(actual,revision="fixture-0"),raw),
+                            "wrong_bytes":gate(actual,raw+b" ")}
+                  assert controls=={"exact":True,"wrong_revision":False,"wrong_bytes":False}
+              finally:
+                  server.shutdown();server.server_close();thread.join()
+              working=path/"working.html";working.write_bytes(make_app(live["model"],"offline"))
+              reopened,v2=chrome(working.as_uri(),path/"fresh-profile")
+              assert reopened==dict(live,mode="offline") and v==v2
+              receipt={"scope":"loopback static toy HTTP/browser/offline reopen, not production hosted or authentication",
+                "browser":v,"version":actual,"headers":[vc,cache,ac],"status":[vs,status,ast],
+                "source_sha256":sha(app),"delivered_sha256":sha(raw),"after_sha256":sha(after),
+                "offline_sha256":sha(working.read_bytes()),"live":live,"offline":reopened,
+                "control":controls,"hosted_requests":hits.count("/workbench/"),"version_requests":hits.count("/version.json"),
+                "server_stopped_before_reopen":True}
+              out=compact(receipt);print(out);print("receipt_sha256",sha(out.encode()))
+          PY
+          sha256sum probe.py
+          python3 probe.py

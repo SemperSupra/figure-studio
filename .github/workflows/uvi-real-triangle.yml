@@ -1,0 +1,170 @@
+name: Real mathematical figure semantic proposal
+on:
+  push:
+    branches: [qa/uvi-real-triangle-20261221]
+    paths: [.github/workflows/uvi-real-triangle.yml]
+permissions: {}
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Bounded public CC0 fixture and independent control
+        run: |
+          cat > probe.py <<'PY'
+          import hashlib,io,math,sys,subprocess,urllib.request,urllib.error,json,itertools
+          from collections import deque
+          from PIL import Image, ImageDraw, ImageFont, ImageOps, __version__
+          from xml.etree import ElementTree as ET
+          SHA1='af0772c29e1e921133909d6a15c5b4e2ecc0304a'
+          URL='https://upload.wikimedia.org/wikipedia/commons/e/e8/Basic_right_triangle_cba.png'
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          def components(mask,w,h):
+              seen=bytearray(mask); groups=[]
+              for i,c in enumerate(seen):
+                  if not c:continue
+                  seen[i]=0; q=[i]; k=0
+                  while k<len(q):
+                      a=q[k];k+=1; x,y=a%w,a//w
+                      for dy,dx in itertools.product((-1,0,1),repeat=2):
+                          xx,yy=x+dx,y+dy
+                          if 0<=xx<w and 0<=yy<h:
+                              b=yy*w+xx
+                              if seen[b]:seen[b]=0;q.append(b)
+                  groups.append(q)
+              return groups
+          def bbox(p):
+              return [min(x for x,y in p),min(y for x,y in p),max(x for x,y in p)+1,max(y for x,y in p)+1]
+          def area(a,b,c):
+              return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+          def hull(p):
+              p=sorted(set(p)); lower=[];upper=[]
+              for x in p:
+                  while len(lower)>1 and area(lower[-2],lower[-1],x)<=0:lower.pop()
+                  lower.append(x)
+              for x in reversed(p):
+                  while len(upper)>1 and area(upper[-2],upper[-1],x)<=0:upper.pop()
+                  upper.append(x)
+              return lower[:-1]+upper[:-1]
+          def dist(p,a,b):
+              v=[b[i]-a[i] for i in range(2)]; vv=sum(x*x for x in v)
+              t=max(0,min(1,sum((p[i]-a[i])*v[i] for i in range(2))/vv)) if vv else 0
+              return math.hypot(*(p[i]-a[i]-t*v[i] for i in range(2)))
+          def gap(a,b):
+              return max(0,a[0]-b[2],b[0]-a[2]),max(0,a[1]-b[3],b[1]-a[3])
+          def ocr(im):
+              im=ImageOps.expand(im.resize((im.width*3,im.height*3)),border=15,fill=255)
+              q=io.BytesIO();im.save(q,'PNG')
+              r=subprocess.run(['tesseract','stdin','stdout','--psm','7','-l','eng'],input=q.getvalue(),capture_output=True,timeout=10)
+              if r.returncode:return {'text':None,'exit':r.returncode}
+              return {'text':r.stdout.decode('utf-8').strip(),'exit':0}
+          def solve(im):
+              im=Image.alpha_composite(Image.new('RGBA',im.size,(255,255,255,255)),im.convert('RGBA')).convert('RGB')
+              w,h=im.size; pix=list(im.getdata())
+              gray=bytearray(70<=r<=245 and max(r,g,b)-min(r,g,b)<=12 for r,g,b in pix)
+              grp=components(gray,w,h);big=max(grp,key=len,default=[])
+              if not big:return {'status':'REVIEW','reason':'no_fill','geometry':None,'mark':None,'texts':[],'svg':None}
+              bounds={}
+              for i in big:
+                  x,y=i%w,i//w
+                  if y not in bounds:bounds[y]=[x,x]
+                  else:bounds[y]=[min(bounds[y][0],x),max(bounds[y][1],x)]
+              hpts=hull([(x,y) for y,t in bounds.items() for x in t])
+              if len(hpts)<3 or len(hpts)>128:return {'status':'REVIEW','reason':'hull_outside_scope','geometry':None,'mark':None,'texts':[],'svg':None}
+              vertices=list(max(itertools.combinations(hpts,3),key=lambda p:abs(area(*p))))
+              pm=Image.new('1',(w,h));ImageDraw.Draw(pm).polygon(vertices,fill=1)
+              fill=set(big); poly={i for i,f in enumerate(pm.getdata()) if f}
+              iou=len(fill&poly)/len(fill|poly)
+              sides=[]
+              for i in range(3):
+                  a,b=vertices[i],vertices[(i+1)%3]
+                  dx,dy=abs(a[0]-b[0]),abs(a[1]-b[1])
+                  sides.append({'endpoints':[a,b],'role':'horizontal' if dy<dx*.10 else 'vertical' if dx<dy*.10 else 'sloped'})
+              cos=[]
+              for i,p in enumerate(vertices):
+                  a,b=vertices[(i+1)%3],vertices[(i+2)%3]
+                  v=[a[j]-p[j] for j in range(2)];u=[b[j]-p[j] for j in range(2)]
+                  cos.append(sum(x*y for x,y in zip(v,u))/(math.hypot(*v)*math.hypot(*u)))
+              right=min(range(3),key=lambda i:abs(cos[i]))
+              if iou<.85:return {'status':'REVIEW','reason':'triangle_mask_not_explained','geometry':None,'mark':None,'texts':[],'svg':None,'iou':iou}
+              geometry={'vertices':vertices,'sides':sides,'mask_iou':round(iou,6),'angles_deg':[round(math.degrees(math.acos(max(-1,min(1,x)))),3) for x in cos],'right_vertex':vertices[right] if abs(cos[right])<.0872 else None}
+              red=bytearray(r>125 and r-g>55 and r-b>55 for r,g,b in pix)
+              redgroups=components(red,w,h); rg=max(redgroups,key=len,default=[])
+              mark=None
+              if len(rg)>=8:
+                  box=bbox([(i%w,i//w) for i in rg]);center=((box[0]+box[2])/2,(box[1]+box[3])/2)
+                  d=math.dist(center,vertices[right]);mark={'bbox':box,'pixel_count':len(rg),'near_right_vertex':bool(geometry['right_vertex'] and d<.2*max(w,h))}
+              textmask=bytearray(w*h)
+              for i,(r,g,b) in enumerate(pix):
+                  if min(r,g,b)<105 and max(r,g,b)-min(r,g,b)<45 and i not in fill:
+                      p=(i%w,i//w)
+                      if min(dist(p,*s['endpoints']) for s in sides)>8:textmask[i]=1
+              tg=components(textmask,w,h); boxes=[]
+              for c in tg:
+                  if len(c)<3:continue
+                  b=bbox([(i%w,i//w) for i in c])
+                  if b[2]-b[0]<=w*.2 and b[3]-b[1]<=h*.2:boxes.append(b)
+              # Merge overlapping/near-horizontal glyphs, no expected text or value involved.
+              changed=True
+              while changed:
+                  changed=False
+                  for i,j in itertools.combinations(range(len(boxes)),2):
+                      a,b=boxes[i],boxes[j];gx,gy=gap(a,b)
+                      if gx<=12 and gy<=5 and max(a[3],b[3])-min(a[1],b[1])<=max(a[3]-a[1],b[3]-b[1])*1.9:
+                          boxes[i]=[min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3])]
+                          boxes.pop(j);changed=True;break
+              maskim=Image.frombytes('L',(w,h),bytes(0 if f else 255 for f in textmask))
+              texts=[]
+              for box in sorted(boxes,key=lambda b:(b[1],b[0])):
+                  t=ocr(maskim.crop(box));p=((box[0]+box[2])/2,(box[1]+box[3])/2)
+                  ds=sorted((dist(p,*s['endpoints']),s['role']) for s in sides)
+                  dr=math.dist(p,vertices[right])
+                  rel=None
+                  if mark and mark['near_right_vertex'] and dr<.20*max(w,h) and abs(ds[0][0]-ds[1][0])<25:rel='right_vertex'
+                  elif ds[1][0]-ds[0][0]>12 and ds[0][0]<.16*max(w,h):rel=ds[0][1]
+                  texts.append({'bbox':box,'literal':t['text'],'ocr_exit':t['exit'],'geometric_association':rel})
+              root=ET.Element('svg',xmlns='http://www.w3.org/2000/svg',viewBox=f'0 0 {w} {h}')
+              ET.SubElement(root,'polygon',points=' '.join(f'{x},{y}' for x,y in vertices),fill='#ccc',stroke='none')
+              for s in sides:
+                  (x1,y1),(x2,y2)=s['endpoints'];ET.SubElement(root,'line',x1=str(x1),y1=str(y1),x2=str(x2),y2=str(y2),stroke='black',**{'data-role':s['role']})
+              if mark:
+                  x1,y1,x2,y2=mark['bbox'];ET.SubElement(root,'rect',x=str(x1),y=str(y1),width=str(x2-x1),height=str(y2-y1),fill='none',stroke='red',**{'data-review':'bbox-proposal'})
+              for t in texts:
+                  if t['literal']:
+                      x1,y1,x2,y2=t['bbox'];el=ET.SubElement(root,'text',x=str(x1),y=str(y2),**{'font-size':str(y2-y1),'data-review':'ocr'});el.text=t['literal']
+              svg=ET.tostring(root,encoding='unicode')
+              ET.fromstring(svg)
+              return {'status':'REVIEW','reason':None,'geometry':geometry,'mark':mark,'texts':texts,'svg':svg,'svg_sha256':sha(svg.encode())}
+          def fixture():
+              im=Image.new('RGB',(800,600),'white');d=ImageDraw.Draw(im);d.polygon([(200,100),(200,450),(650,450)],fill=(190,190,190));d.line([(200,100),(200,450),(650,450),(200,100)],fill='black',width=4)
+              d.rectangle((201,425,225,449),outline=(200,0,0),width=3)
+              font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',36)
+              for xy,t in [((150,240),'a'),((410,480),'c'),((450,190),'b'),((120,465),'90°')]:d.text(xy,t,fill='black',font=font)
+              return im
+          def main():
+              control=solve(fixture())
+              blank=solve(Image.new('RGB',(800,600),'white'))
+              assert control['geometry'] and blank['geometry'] is None
+              data={'scope':'real source mathematical semantic proposals, not production','pillow':__version__,'tesseract':subprocess.check_output(['tesseract','--version']).decode().splitlines()[0],'control':control,'blank':blank,'source':None,'real':None}
+              if '--local' not in sys.argv:
+                  try:
+                      req=urllib.request.Request(URL,headers={'User-Agent':'FigureStudioEvidence/1.0 (one bounded public CC0 source request; github.com/SemperSupra/figure-studio)'})
+                      with urllib.request.urlopen(req,timeout=20) as resp:
+                          # only exact expected source, no alternate route; fail if redirected
+                          if resp.geturl()!=URL:raise ValueError('redirected source')
+                          raw=resp.read(100000)
+                      data['source']={'url':URL,'bytes':len(raw),'sha1':hashlib.sha1(raw).hexdigest(),'sha256':sha(raw)}
+                      if len(raw)!=28497 or data['source']['sha1']!=SHA1:raise ValueError('published byte pin mismatch')
+                      im=Image.open(io.BytesIO(raw)); im.load()
+                      if im.size!=(800,600) or im.format!='PNG':raise ValueError('source metadata mismatch')
+                      data['source'].update({'size':im.size,'format':im.format,'status':'acquired'})
+                      data['real']=solve(im)
+                  except Exception as e:
+                      if data['source'] is None:data['source']={'url':URL}
+                      data['source']['status']='failed';data['source']['error']=f'{type(e).__name__}: {e}'
+              raw=json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+              print(raw);print('receipt_sha256',sha(raw.encode()))
+          if __name__=='__main__':main()
+          PY
+          sha256sum probe.py
+          python3 probe.py

@@ -1,0 +1,69 @@
+name: Real line figure contour observation
+on:
+  push:
+    branches: [qa/uvi-real-contour-observation-20261221]
+    paths: ['.github/workflows/uvi-real-contour-observation.yml']
+permissions: {}
+jobs:
+  classify:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-real-contour-observation-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Observe one public original and independent contour baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 -c 'from PIL import Image' 2>/dev/null; then PY=python3
+          elif /usr/bin/python3 -c 'from PIL import Image' 2>/dev/null; then PY=/usr/bin/python3
+          else
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-pil || true
+            PY=/usr/bin/python3
+          fi
+          "$PY" -V
+          cat > probe.py <<'PY'
+          import hashlib,json,io,urllib.request,urllib.error
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def components(w,h,ink,n):
+           remaining=set(ink); rows=[]
+           while remaining:
+            point=remaining.pop(); todo=[point]; x0=x1=point%w;y0=y1=point//w;size=0
+            while todo:
+             q=todo.pop();x=q%w;y=q//w;size+=1
+             x0=min(x0,x);x1=max(x1,x);y0=min(y0,y);y1=max(y1,y)
+             for dx,dy in ((-1,0),(1,0),(0,-1),(0,1))+(((-1,-1),(-1,1),(1,-1),(1,1)) if n==8 else ()):
+              xx=x+dx;yy=y+dy;k=yy*w+xx
+              if 0<=xx<w and 0<=yy<h and k in remaining:remaining.remove(k);todo.append(k)
+            rows.append([x0,y0,x1+1,y1+1,size])
+           return sorted(rows)
+          def analyze(w,h,pixels):
+           ink={i for i,v in enumerate(pixels) if v<128}
+           if len(ink)>1000000:raise ValueError("ink cap")
+           return dict(width=w,height=h,gray_sha256=sha(bytes(pixels)),ink=len(ink),components4=components(w,h,ink,4),components8=components(w,h,ink,8),semantic_labels=None,semantic_relations=None,status="REVIEW")
+          cases={"blank":set(),"outline":{(x,y) for y in range(3,10) for x in range(2,9) if x in (2,8) or y in (3,9)},"separated":{(x,10) for x in range(3,7)}|{(x,10) for x in range(8,12)},"diagonal-contact":{(2,2),(3,3),(4,4),(5,5)},"edge":{(0,y) for y in range(4)}|{(31,31)},"bridged":{(x,3) for x in range(4,8)}|{(x,5) for x in range(4,8)}|{(6,4)}}
+          rows=[]
+          for id,ink in cases.items():
+           pixels=bytes(0 if (x,y) in ink else 255 for y in range(32) for x in range(32))
+           rows.append(dict(id=id,**analyze(32,32,pixels)))
+          url="https://upload.wikimedia.org/wikipedia/commons/3/39/Sierpinski_triangle_with_tree_diagram_addresses.png"
+          real=dict(source_url=url,revision="2019-10-15T06:32Z",page_revision=632991277,license="PD sequence/series as marked on Commons",creator="Hyacinth",status="NOT_EXECUTED_RESOURCE_GATE",source_sha256=None)
+          try:
+           request=urllib.request.Request(url,headers={"User-Agent":"FigureStudioQualification/1.0 (public bounded attribution and geometry research; https://github.com/SemperSupra/figure-studio)"})
+           with urllib.request.urlopen(request,timeout=12) as res:
+            if res.geturl()!=url:raise ValueError("unexpected URL")
+            raw=res.read(100001)
+           real.update(source_bytes=len(raw),source_sha256=sha(raw))
+           if len(raw)>100000 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):raise ValueError("PNG envelope")
+           from PIL import Image
+           with Image.open(io.BytesIO(raw)) as im:
+            if im.format!="PNG" or im.size!=(805,877):raise ValueError("source dimension or format mismatch")
+            base=Image.new("RGBA",im.size,"white");base.alpha_composite(im.convert("RGBA"));gray=base.convert("L")
+            real.update(analyze(*gray.size,gray.tobytes()),format="PNG",decoder=Image.__version__)
+          except urllib.error.HTTPError as e:real.update(reason="HTTP "+str(e.code)+"; no retry")
+          except Exception as e:real.update(reason=type(e).__name__+": "+str(e)[:160]+"; no retry")
+          receipt=dict(schema=1,scope="one public source bounded acquisition and synthetic contour masks; geometry only, semantics unqualified",synthetic=rows,real=real)
+          raw=json.dumps(receipt,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+          print(raw.decode());print("receipt_sha256",sha(raw))
+          PY
+          sha256sum probe.py
+          "$PY" probe.py

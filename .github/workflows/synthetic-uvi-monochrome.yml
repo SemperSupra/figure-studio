@@ -1,0 +1,147 @@
+name: Synthetic monochrome whole-figure reconstruction
+on:
+  push:
+    branches: [qa/uvi-monochrome-20261221]
+    paths: ['.github/workflows/synthetic-uvi-monochrome.yml']
+permissions: {}
+jobs:
+  mono:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-monochrome-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [eng, deu, tha]
+    env:
+      OMP_THREAD_LIMIT: '1'
+      LANGUAGE: ${{ matrix.lang }}
+    steps:
+      - name: Install public distribution packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+      - name: Extract full monochrome diagrams
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          from PIL import Image,ImageDraw,ImageFont
+          from pathlib import Path
+          from io import BytesIO
+          import os,json,hashlib,subprocess,unicodedata,xml.etree.ElementTree as ET
+          lang=os.environ["LANGUAGE"]
+          labels={"eng":["Input","Review","Output"],"deu":["Eingang","Prüfung","Ausgabe"],"tha":["รับเข้า","ตรวจสอบ","ส่งออก"]}[lang]
+          fontpath=Path("/usr/share/fonts/truetype/noto/"+("NotoSerifThai-Regular.ttf" if lang=="tha" else "NotoSans-Regular.ttf"))
+          font=ImageFont.truetype(str(fontpath),27)
+          BLUE=(20,70,200); RED=(210,40,30)
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def png(im):
+           b=BytesIO();im.save(b,format="PNG");return b.getvalue()
+          def norm(s):return unicodedata.normalize("NFC",s.strip())
+          from PIL import ImageEnhance
+          def components_mono(im):
+           w,h=im.size
+           seen={(i%w,i//w) for i,p in enumerate(im.convert("L").getdata()) if p<160}
+           result=[]
+           while seen:
+            stack=[seen.pop()];c=set(stack)
+            while stack:
+             x,y=stack.pop()
+             for p in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+              if p in seen:seen.remove(p);stack.append(p);c.add(p)
+            result.append(c)
+           return result
+          def bounds(c):
+           return [min(x for x,y in c),min(y for x,y in c),max(x for x,y in c)+1,max(y for x,y in c)+1]
+          def render_mono(variant):
+           im=Image.new("RGB",(720,320),"white");d=ImageDraw.Draw(im)
+           if variant=="blank":return im,[],[],[]
+           vertical=variant=="v-broken";reverse=variant=="h-reverse"
+           boxes=([(240,15,480,75),(240,125,480,185),(240,235,480,295)] if vertical else [(25,125,205,185),(275,125,455,185),(525,125,705,185)])
+           for b,label in zip(boxes,labels):
+            x0,y0,x1,y1=b;d.rectangle((x0,y0,x1-1,y1-1),outline="black",width=3)
+            a,c,e,f=d.textbbox((0,0),label,font=font);d.text(((x0+x1-e-a)/2,(y0+y1-f-c)/2),label,font=font,fill="black")
+           edges=[]
+           for i in range(2):
+            b,n=boxes[i:i+2]
+            if vertical:
+             p,q,x=b[3]+3,n[1]-4,(b[0]+b[2])//2
+             d.line((x,p,x,q),fill="black",width=3);d.polygon([(x,q),(x-10,q-14),(x+10,q-14)],fill="black")
+             if i==1:d.rectangle((x-12,(p+q)//2-6,x+12,(p+q)//2+6),fill="white")
+             else:edges.append(["0","1"])
+            else:
+             p,q,y=b[2]+3,n[0]-4,(b[1]+b[3])//2
+             d.line((p,y,q,y),fill="black",width=3)
+             d.polygon([(p,y),(p+14,y-10),(p+14,y+10)] if reverse else [(q,y),(q-14,y-10),(q-14,y+10)],fill="black")
+             edges.append([str(i+1),str(i)] if reverse else [str(i),str(i+1)])
+           if variant=="h-faded-jpeg":
+            im=Image.blend(im,Image.new("RGB",im.size,"white"),.30);b=BytesIO();im.save(b,format="JPEG",quality=65);im=Image.open(BytesIO(b.getvalue())).convert("RGB")
+           return im,[list(b) for b in boxes],edges,list(labels)
+          def is_box(c,b):
+           x,y,r,t=b;w=r-x;h=t-y
+           if w<80 or h<40 or len(c)/(w*h)>.25:return False
+           # require each outer side within one pixel of edge to be continuously represented
+           return all(v>=.88 for v in [len({a for a,z in c if z<=y+1})/w,len({a for a,z in c if z>=t-2})/w,len({z for a,z in c if a<=x+1})/h,len({z for a,z in c if a>=r-2})/h])
+          def infer_mono(im):
+           cs=[(c,bounds(c)) for c in components_mono(im) if len(c)>=3]
+           boxes=sorted([b for c,b in cs if is_box(c,b)],key=lambda b:(b[1],b[0]))
+           nodes=[]
+           for i,b in enumerate(boxes):
+            x,y,r,t=b;crop=im.crop((x+5,y+5,r-5,t-5)).resize(((r-x-10)*2,(t-y-10)*2))
+            p=subprocess.run(["tesseract","stdin","stdout","-l",lang,"--psm","7"],input=png(crop),capture_output=True,check=True,timeout=15)
+            nodes.append(dict(id=str(i),box=b,text=norm(p.stdout.decode()),crop_sha256=sha(png(crop))))
+           edges=[];rejected=[]
+           for c,b in cs:
+            x0,y0,x1,y1=b
+            if any(x0>=x and y0>=y and x1<=r and y1<=t for x,y,r,t in boxes):continue
+            horizontal=x1-x0>y1-y0
+            if horizontal:
+             lo,hi=x0,x1;axis=lambda p:p[0];cross=(y0+y1)/2
+             starts=[(lo-z[2],i) for i,z in enumerate(boxes) if z[2]<=lo and z[1]<=cross<z[3]]
+             ends=[(z[0]-hi,i) for i,z in enumerate(boxes) if z[0]>=hi and z[1]<=cross<z[3]]
+            else:
+             lo,hi=y0,y1;axis=lambda p:p[1];cross=(x0+x1)/2
+             starts=[(lo-z[3],i) for i,z in enumerate(boxes) if z[3]<=lo and z[0]<=cross<z[2]]
+             ends=[(z[1]-hi,i) for i,z in enumerate(boxes) if z[1]>=hi and z[0]<=cross<z[2]]
+            span=hi-lo;left=sum(axis(p)<lo+span/3 for p in c);right=sum(axis(p)>=hi-span/3 for p in c)
+            if not starts or not ends or min(starts)[0]>12 or min(ends)[0]>12 or max(left,right)<1.4*max(1,min(left,right)):
+             rejected.append(b);continue
+            i,j=min(starts)[1],min(ends)[1]
+            if left>right:i,j=j,i
+            edges.append(dict(source=str(i),target=str(j),box=b))
+           return dict(nodes=nodes,edges=sorted(edges,key=lambda v:(v["source"],v["target"])),rejected=sorted(rejected),state="REVIEW")
+          
+          def svg(pred):
+           root=ET.Element("svg",xmlns="http://www.w3.org/2000/svg",width="720",height="320")
+           defs=ET.SubElement(root,"defs");m=ET.SubElement(defs,"marker",id="arr",markerWidth="8",markerHeight="8",refX="7",refY="4",orient="auto")
+           ET.SubElement(m,"path",d="M0 0 L8 4 L0 8 Z",fill="#d2281e")
+           by={n["id"]:n for n in pred["nodes"]}
+           for edge in pred["edges"]:
+            s=by[edge["source"]]["box"];t=by[edge["target"]]["box"];b=edge["box"]
+            if (b[2]-b[0])>(b[3]-b[1]): start=(s[2] if s[0]<t[0] else s[0],(s[1]+s[3])/2);end=(t[0] if s[0]<t[0] else t[2],(t[1]+t[3])/2)
+            else:start=((s[0]+s[2])/2,s[3] if s[1]<t[1] else s[1]);end=((t[0]+t[2])/2,t[1] if s[1]<t[1] else t[3])
+            ET.SubElement(root,"line",{"data-source":edge["source"],"data-target":edge["target"],"x1":str(start[0]),"y1":str(start[1]),"x2":str(end[0]),"y2":str(end[1]),"stroke":"#d2281e","marker-end":"url(#arr)"})
+           for n in pred["nodes"]:
+            x,y,r,b=n["box"];g=ET.SubElement(root,"g",{"data-node":n["id"]})
+            ET.SubElement(g,"rect",x=str(x),y=str(y),width=str(r-x),height=str(b-y),fill="white",stroke="#1446c8")
+            ET.SubElement(g,"text",x=str((x+r)/2),y=str((y+b)/2),**{"text-anchor":"middle"}).text=n["text"]
+           return ET.tostring(root,encoding="unicode")
+          rows=[]
+          for variant in ["h-reverse","v-broken","h-faded-jpeg","blank"]:
+           im,truth_boxes,truth_edges,truth_labels=render_mono(variant)
+           pred=infer_mono(im)
+           frozen=json.dumps(pred,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+           artifact=svg(pred)
+           rows.append(dict(id=f"{lang}-{variant}",variant=variant,image_sha256=sha(png(im)),prediction=pred,prediction_sha256=sha(frozen),svg=artifact,svg_sha256=sha(artifact.encode()),truth=dict(boxes=truth_boxes,edges=truth_edges,labels=truth_labels)))
+          data=json.dumps(dict(schema=1,lang=lang,rows=rows,font_sha256=sha(fontpath.read_bytes()),model_sha256=sha((Path("/usr/share/tesseract-ocr/5/tessdata")/(lang+".traineddata")).read_bytes()),scope="self-authored monochrome rectangular flow diagrams; review only"),ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(data.decode())
+          print("receipt_sha256",sha(data))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 probe.py

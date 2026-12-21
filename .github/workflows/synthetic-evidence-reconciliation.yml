@@ -1,4 +1,4 @@
-name: Synthetic evidence reconciliation witness
+name: Synthetic native source inventory witness
 on:
   push:
     branches: ['rdte/synthetic-compound-readers-20261221']
@@ -13,86 +13,63 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        arm: [occurrence, review]
+        format: [eml, csv]
     steps:
-      - name: Run standalone fictional test, no provider
+      - name: Independently derive exact native source anchors
         env:
-          ARM: ${{ matrix.arm }}
+          FORMAT: ${{ matrix.format }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import copy, hashlib, itertools, json, os, sys
+          import csv, hashlib, io, json, os
           from email.message import EmailMessage
           from email.parser import BytesParser
           from email import policy
           h=lambda b:hashlib.sha256(b).hexdigest()
-          def canon(x): return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
-          def check(v):
-              if not v: raise AssertionError('oracle mismatch')
+          def mime(label, due):
+              m=EmailMessage(); m['Message-ID']='<exhibit@example.invalid>'; m.set_content(label)
+              m.add_attachment(due.encode(),maintype='text',subtype='plain',filename='note.txt')
+              m.set_boundary('ExampleBoundary')
+              return m.as_bytes(policy=policy.SMTP)
+          def table(label,due):
+              f=io.StringIO(newline=''); w=csv.writer(f); w.writerow(['label','forecast']); w.writerow([label,due]); return f.getvalue().encode()
+          fmt=os.environ['FORMAT']
+          def derive(b):
+              if fmt=='eml':
+                  parts=list(BytesParser(policy=policy.default).parsebytes(b).walk())
+                  return {f'part:{i}':h(p.get_payload(decode=True)) for i,p in enumerate(parts) if not p.is_multipart()}
+              rows=list(csv.reader(io.StringIO(b.decode(),newline='')))
+              return {f'row:{i}':h(json.dumps(row,ensure_ascii=False).encode()) for i,row in enumerate(rows,1)}
+          def resolve(inventory,key):
+              if key not in inventory: raise ValueError('unknown anchor')
+              return inventory[key]
+          def catalog(records):
+              out={}
+              for project,occ,rev,b in records:
+                  key=(project,occ,rev)
+                  if key in out and out[key]!=h(b): raise ValueError('revision collision')
+                  out[key]=h(b)
+              return out
           def rejected(fn):
               try: fn()
-              except (ValueError, AssertionError, KeyError): return
-              raise AssertionError('negative control accepted')
-          def mail(mid, title, payload, name):
-              m=EmailMessage(); m['Message-ID']=mid; m['Subject']=title
-              m.set_content(title)
-              m.add_attachment(payload,maintype='text',subtype='plain',filename=name)
-              return m.as_bytes()
-          def extract(raw, project):
-              m=BytesParser(policy=policy.default).parsebytes(raw)
-              rows=[]
-              for i,p in enumerate(m.walk()):
-                  if p.get_filename():
-                      b=p.get_payload(decode=True)
-                      rows.append((project,str(m['Message-ID']),i,h(b),h(raw)))
-              return rows
-          def dedup(rows): return sorted(set(rows))
-          def check_occ(rows, expected):
-              check(len(rows)==4 and len({r[3] for r in rows})==2)
-              check({(p,m,i) for p,m,i,_,_ in rows}==expected)
-              check(len({r[4] for r in rows})==4)
-          def occurrence():
-              counts=0; neg=0
-              for label in ('Exhibit note','Ausstellungsnotiz','บันทึกนิทรรศการ'):
-                  payload=(label+' | forecast 2027-04-04').encode()
-                  corrected=(label+' | forecast 2027-04-11').encode()
-                  raw=[mail('<a@example.invalid>',label,payload,'a.txt'),mail('<b@example.invalid>',label,payload,'copy.txt'),mail('<c@example.invalid>',label,payload,'a.txt'),mail('<d@example.invalid>',label,corrected,'a.txt')]
-                  rows=[extract(b,p)[0] for b,p in zip(raw,('gallery','gallery','catalog','gallery'))]
-                  expected={('gallery','<a@example.invalid>',2),('gallery','<b@example.invalid>',2),('catalog','<c@example.invalid>',2),('gallery','<d@example.invalid>',2)}
-                  for seq in itertools.permutations(rows):
-                      check_occ(dedup(list(seq)+[seq[0]]),expected); counts+=1
-                  rejected(lambda:check_occ(list({r[3]:r for r in rows}.values()),expected)); neg+=1
-                  rejected(lambda:check_occ(dedup([('gallery',*r[1:]) for r in rows]),expected)); neg+=1
-              return {'permutation_replay_pass':counts,'negative_controls_rejected':neg,'locales':3}
-          def apply(state, proposal, reviewed, known):
-              if not reviewed or proposal['base']!=state['revision']: raise ValueError('review or stale')
-              if proposal['source'] not in known or known[proposal['source']]!=proposal['project']: raise ValueError('anchor')
-              if proposal['field']!='forecast' or proposal['project'] not in state['records']: raise ValueError('scope')
-              out=copy.deepcopy(state)
-              out['records'][proposal['project']]['forecast']=proposal['value']
-              out['history'].append(proposal['source'])
-              out['revision']+=1
-              return out
-          def review():
-              count=0; neg=0
-              for locale in ('en','de','th'):
-                  src=locale+':message:4:part:2'
-                  known={src:'gallery',locale+':message:8:part:1':'catalog'}
-                  initial={'revision':0,'records':{'gallery':{'baseline':'2027-04-01','forecast':'2027-04-04'},'catalog':{'baseline':'2027-05-01','forecast':'2027-05-04'}},'history':[]}
-                  p={'base':0,'source':src,'project':'gallery','field':'forecast','value':'2027-04-11'}
-                  frozen=canon(initial)
-                  out=apply(initial,p,True,known)
-                  expected={'revision':1,'records':{'gallery':{'baseline':'2027-04-01','forecast':'2027-04-11'},'catalog':{'baseline':'2027-05-01','forecast':'2027-05-04'}},'history':[src]}
-                  check(out==expected and canon(initial)==frozen)
-                  check(json.loads(canon(out))==expected); count+=1
-                  for state,proposal,approved in [(initial,p,False),(out,p,True),(initial,{**p,'project':'catalog'},True),(initial,{**p,'source':'missing'},True),(initial,{**p,'field':'baseline'},True)]:
-                      before=canon(state)
-                      rejected(lambda:apply(state,proposal,approved,known))
-                      check(canon(state)==before); neg+=1
-                  # Forecast disagreement is not a baseline decision. Unmapped evidence stays separate.
-                  check(initial['records']['gallery']['forecast']!=p['value'] and out['records']['gallery']['baseline']==initial['records']['gallery']['baseline'])
-              return {'approved_roundtrips':count,'negative_controls_rejected':neg,'locales':3}
-          result=occurrence() if os.environ['ARM']=='occurrence' else review()
-          print(sys.version)
-          print(json.dumps(result,sort_keys=True))
+              except ValueError: return
+              raise AssertionError('negative accepted')
+          n=neg=0
+          for label in ('Exhibit','Ausstellung','นิทรรศการ'):
+              make=mime if fmt=='eml' else table
+              old=make(label,'2027-04-04'); new=make(label,'2027-04-11')
+              a,b=derive(old),derive(new)
+              expected={'part:1','part:2'} if fmt=='eml' else {'row:1','row:2'}
+              assert set(a)==set(b)==expected and h(old)!=h(new)
+              key='part:2' if fmt=='eml' else 'row:2'
+              assert resolve(a,key)!=resolve(b,key)
+              if fmt=='eml': assert a[key]==h(b'2027-04-04')
+              else: assert a[key]==h(json.dumps([label,'2027-04-04'],ensure_ascii=False).encode())
+              records=[('gallery','record-1','1',old),('catalog','record-1','1',old),('gallery','record-2','1',old),('gallery','record-1','2',new)]
+              manifest=catalog(records+[records[0]])
+              assert len(manifest)==4 and len(set(manifest.values()))==2
+              rejected(lambda:resolve(a,'missing:99')); neg+=1
+              rejected(lambda:catalog(records+[('gallery','record-1','1',new)])); neg+=1
+              n+=1
+          print(json.dumps({'format':fmt,'locales':n,'negative_controls':neg,'native_anchor_and_revision_cases':n,'distinct_contexts_per_case':4}))
           PY

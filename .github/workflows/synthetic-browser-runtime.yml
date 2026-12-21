@@ -1,0 +1,68 @@
+name: Synthetic offline browser runtime preflight
+on:
+  push:
+    branches: [qa/browser-runtime-20261221]
+    paths: ['.github/workflows/synthetic-browser-runtime.yml']
+permissions: {}
+jobs:
+  smoke:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/browser-runtime-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Run existing system browser offline without sandbox weakening
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          import json,hashlib,subprocess,shutil,tempfile,pathlib,html.parser,sys
+          HTML='''<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+          <title>Synthetic offline editable SVG smoke</title><svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" id="root"></svg><pre id="receipt"></pre><script>
+          (()=>{let model={id:"synthetic",x:14,y:18,w:40,h:20,label:"Test Größe"};
+          const ns="http://www.w3.org/2000/svg",root=document.getElementById("root");
+          let negative=false;function validate(m){if(!m||typeof m.id!=="string"||!Number.isFinite(m.x)||!Number.isFinite(m.y)||!(m.w>0)||!(m.h>0)||typeof m.label!=="string")throw new Error("invalid");return m}
+          function render(m){root.replaceChildren();const r=document.createElementNS(ns,"rect");for(const [k,v] of Object.entries({x:m.x,y:m.y,width:m.w,height:m.h,fill:"blue"}))r.setAttribute(k,v);root.append(r);const t=document.createElementNS(ns,"text");t.setAttribute("x",m.x);t.setAttribute("y",m.y);t.textContent=m.label;root.append(t);return r;}
+          render(validate(model));model.x+=11;const saved=JSON.stringify(model);const reopened=validate(JSON.parse(saved));const rect=render(reopened),b=rect.getBBox();
+          try{validate({...reopened,w:-1})}catch(e){negative=e.message==="invalid"}
+          const exp=new XMLSerializer().serializeToString(root),doc=new DOMParser().parseFromString(exp,"image/svg+xml"),xr=doc.querySelector("rect"),xt=doc.querySelector("text");
+          const receipt={model:reopened,bbox:[b.x,b.y,b.width,b.height],export_x:Number(xr.getAttribute("x")),export_text:xt.textContent,child_count:root.children.length,negative_control:negative,saved_equal:JSON.stringify(reopened)===saved};
+          document.getElementById("receipt").textContent=JSON.stringify(receipt);
+          })();
+          </script>'''
+          class Receipt(html.parser.HTMLParser):
+           def __init__(self):super().__init__();self.in_pre=False;self.parts=[]
+           def handle_starttag(self,tag,attrs):
+            if tag=="pre" and dict(attrs).get("id")=="receipt":self.in_pre=True
+           def handle_endtag(self,tag):
+            if tag=="pre":self.in_pre=False
+           def handle_data(self,data):
+            if self.in_pre:self.parts.append(data)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          attempts=[];success=None
+          with tempfile.TemporaryDirectory() as d:
+           d=pathlib.Path(d);page=d/"test.html";page.write_bytes(HTML.encode())
+           for name in ("chromium","chromium-browser","google-chrome","google-chrome-stable"):
+            exe=shutil.which(name)
+            if not exe:continue
+            try:
+             v=subprocess.run([exe,"--version"],capture_output=True,text=True,timeout=10)
+             if v.returncode:
+              attempts.append({"name":name,"version_exit":v.returncode,"stderr":v.stderr.strip()[:500]});continue
+             p=subprocess.run([exe,"--headless","--disable-gpu","--disable-background-networking","--no-first-run","--no-default-browser-check","--user-data-dir="+str(d/("profile-"+name)),"--dump-dom",page.as_uri()],capture_output=True,text=True,timeout=45)
+             a={"name":name,"version":v.stdout.strip(),"launch_exit":p.returncode,"stderr":p.stderr.strip()[-600:],"dom_sha256":sha(p.stdout.encode())}
+             try:
+              pr=Receipt();pr.feed(p.stdout);obs=json.loads("".join(pr.parts))
+             except (ValueError,json.JSONDecodeError):
+              obs=None
+             a["observed"]=obs;attempts.append(a)
+             if p.returncode==0 and obs is not None:
+              success=obs;break
+            except subprocess.TimeoutExpired as e:
+             attempts.append({"name":name,"timeout":True})
+          result={"scope":"offline synthetic HTML JS SVG browser launch only, not Studio acceptance","html_sha256":sha(HTML.encode()),"attempts":attempts,"observed":success}
+          raw=json.dumps(result,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(raw.decode());print("receipt_sha256",sha(raw))
+          sys.exit(0 if success is not None else 1)
+          PY
+          sha256sum probe.py
+          python3 probe.py

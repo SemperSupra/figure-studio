@@ -1,0 +1,358 @@
+{
+  "scope": "native SVG tspan/current-Inkscape approximate bbox, case-folded whitespace-normalized text; fragments are not full independent labels; no topology or production qualification",
+  "source_svg_sha256": "62becd6eadf0f507605f53cfa508aa9bd6a0fd0b3c2ab77403390f964a6eef88",
+  "source_raster_sha256": "c1d83fc7a91ddee525c6a33583d343dc348a816b0e25927756aa3b50c2c4b737",
+  "native_text_nodes": 118,
+  "native_visible_text_nodes": 118,
+  "native_leaf_tspans": 398,
+  "native_visible_leaf_tspans": 398,
+  "native_query_bbox_sha256": "aaa970c9631e227de25f8a356850d3162ff90679b13b4078f11c4b3812141521",
+  "prior_tesseract_scale1_exact_node_phrase_overlap": 2,
+  "prior_tesseract_scale2_exact_node_phrase_overlap": 7,
+  "recognition_private_sha256": "c5f59c0801f846b7aee5b84e6c6efe153ac5ce056888928c14e2b1cb94b55624",
+  "detection_sha256": "6b3b7e39c1ab5535059b32af66cb3b0114eec7afe18a8eb34e9a5e5d42a83638",
+  "calls": {
+    "en": 402,
+    "de": 402
+  },
+  "hydration": {
+    "en": {
+      "identity": "sha256:55212d046bd4a48797e418c521116dbd2a4b4391b55464832553edcc2de6a11c",
+      "manifest": "c6c1581e07208bb9edb3b3a9baf660cef21374e72ee8db1e970517008d6ff79b",
+      "repeat_receipt": "dad7721d0de43af24c3c7b5483526f6737d7f4561ac2d2505149fbefb2f6fb39",
+      "bytes": 7852387,
+      "files": [
+        {
+          "path": "inference.onnx",
+          "sha256": "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f",
+          "size_bytes": 7848423
+        },
+        {
+          "path": "inference.yml",
+          "sha256": "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067",
+          "size_bytes": 3964
+        }
+      ],
+      "cache_reopened": true
+    },
+    "de": {
+      "identity": "sha256:44ca8f27b794bdfd974cdd9e7642ff335ad804bce6eda8bd7127fe25f2312318",
+      "manifest": "d59d8efb844d254f0172b4ab203294b93248c0114a42fed65c2c4aeba182935a",
+      "repeat_receipt": "df06fa13ff23fdfaf98a040cc0aca13ab8dab428d4aa3941538e2d2ac513437c",
+      "bytes": 8048840,
+      "files": [
+        {
+          "path": "inference.onnx",
+          "sha256": "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498",
+          "size_bytes": 8042023
+        },
+        {
+          "path": "inference.yml",
+          "sha256": "0bbe984570f597af3638e50bdf2e8276f3ab26a61966096538b3b0d1849f5c84",
+          "size_bytes": 6817
+        }
+      ],
+      "cache_reopened": true
+    }
+  },
+  "replicas": {
+    "full": {
+      "regions": 66,
+      "review_text": 2,
+      "nonempty_en": 59,
+      "seam_touched": 0,
+      "source_crop_mae_max": 0.0,
+      "localized_leaf_tspans": 165,
+      "exact_single_EN_leaf_tspans": 5,
+      "contains_single_EN_leaf_tspans": 21,
+      "strict_review_exact_leaf_tspans": 2,
+      "unmatched_candidates_leaf_proxy": 16,
+      "localized_nodes": 17,
+      "exact_joined_EN_nodes": 1,
+      "exact_joined_review_nodes": 1,
+      "exact_node_phrase_overlap_diagnostic": 3,
+      "calls": 132,
+      "candidate_role": "REVIEW/HOLD; no semantic edges"
+    },
+    "tiled": {
+      "regions": 336,
+      "review_text": 331,
+      "nonempty_en": 335,
+      "seam_touched": 1,
+      "source_crop_mae_max": 0.0,
+      "localized_leaf_tspans": 398,
+      "exact_single_EN_leaf_tspans": 287,
+      "contains_single_EN_leaf_tspans": 396,
+      "strict_review_exact_leaf_tspans": 285,
+      "unmatched_candidates_leaf_proxy": 3,
+      "localized_nodes": 115,
+      "exact_joined_EN_nodes": 77,
+      "exact_joined_review_nodes": 75,
+      "exact_node_phrase_overlap_diagnostic": 30,
+      "calls": 672,
+      "candidate_role": "REVIEW/HOLD; no semantic edges"
+    }
+  },
+  "detector_hydration": {
+    "identity": "sha256:332a6a9d25a76842838dec4f1ce998402ff2882d66a05a433cd452fa2e722fdf",
+    "manifest_sha256": "09ed56fe967ebf27e13a79805e2ec528ea36cbdf9312c142524b59af80fcd627",
+    "receipt_sha256": "2921bb3cf10ecd56171e7e5b44d8d71eecedebfd282d7a9e56fdd17331e77a6d",
+    "files": [
+      {
+        "path": "inference.onnx",
+        "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+        "size_bytes": 4826518
+      },
+      {
+        "path": "inference.yml",
+        "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699",
+        "size_bytes": 903
+      }
+    ],
+    "bytes": 4827421
+  },
+  "source": {
+    "permalink": "https://commons.wikimedia.org/w/index.php?title=File:Wikimedia_Engineering_Process_Flow.svg&oldid=902042232",
+    "authority": "Wikimedia Commons original history SHA1 verified",
+    "author": "ThoughtWorks",
+    "license": "CC BY-SA 3.0 Unported",
+    "source_svg_sha1": "26bb37dead073398d5d6b0ad6d35eae4d978324c",
+    "size_px": [
+      5656,
+      723
+    ],
+    "source_derivatives_distributed": false
+  },
+  "replay": {
+    "receipts_private_only": {
+      "detection.json": {
+        "run": "6b3b7e39c1ab5535059b32af66cb3b0114eec7afe18a8eb34e9a5e5d42a83638",
+        "repeat": "38d765bd113964927053dd9768caf4d95987a4b4c491a9a08ede3b858929e048"
+      },
+      "recognition-private.json": {
+        "run": "c5f59c0801f846b7aee5b84e6c6efe153ac5ce056888928c14e2b1cb94b55624",
+        "repeat": "57dcbc7bc1510c4d67c45e0a124e8fa919516f89b888d3fa18fd63a45a43fbff"
+      },
+      "summary.json": {
+        "run": "467bfb82a0721c5e9ad0b183ab5eda65a0c1ba78cddcae1d5a7db7729d2d1ac3",
+        "repeat": "27b39b8875042423787b00380143aa110d2ce3318414e5120128d852b392378a"
+      },
+      "full-private-editable.svg": {
+        "run": "1bef8ac07fe9d76ce02ba9868064946d55e1d1cafd0ff3e8af68b2df5af4b51e",
+        "repeat": "1bef8ac07fe9d76ce02ba9868064946d55e1d1cafd0ff3e8af68b2df5af4b51e"
+      },
+      "tiled-private-editable.svg": {
+        "run": "42951e493d802f4bc89ddf1ef9c5bda3af173ae1ef6f56c09bee0b1bc0c2dabf",
+        "repeat": "42951e493d802f4bc89ddf1ef9c5bda3af173ae1ef6f56c09bee0b1bc0c2dabf"
+      }
+    },
+    "equivalent_ignoring_elapsed_ms_and_linked_receipt_hashes": {
+      "detection.json": true,
+      "recognition-private.json": true,
+      "summary.json": true,
+      "full-private-editable.svg": true,
+      "tiled-private-editable.svg": true
+    },
+    "detector_forwards_total": 18,
+    "recognizer_forwards_total": 1608,
+    "python_socket_attempts": [],
+    "unit_tests_passed": 6
+  },
+  "detector_inputs": {
+    "full": [
+      {
+        "source_range": [
+          0,
+          5656
+        ],
+        "centroid_ownership": [
+          0,
+          5656
+        ],
+        "model_input": [
+          1,
+          3,
+          128,
+          960
+        ],
+        "elapsed_seconds": 0.0369,
+        "raw_regions": 66,
+        "kept": 66
+      }
+    ],
+    "tiled": [
+      {
+        "source_range": [
+          0,
+          960
+        ],
+        "centroid_ownership": [
+          0,
+          864.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1984,
+        "raw_regions": 70,
+        "kept": 57
+      },
+      {
+        "source_range": [
+          768,
+          1728
+        ],
+        "centroid_ownership": [
+          864.0,
+          1632.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.2092,
+        "raw_regions": 91,
+        "kept": 87
+      },
+      {
+        "source_range": [
+          1536,
+          2496
+        ],
+        "centroid_ownership": [
+          1632.0,
+          2400.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1426,
+        "raw_regions": 57,
+        "kept": 43
+      },
+      {
+        "source_range": [
+          2304,
+          3264
+        ],
+        "centroid_ownership": [
+          2400.0,
+          3168.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1104,
+        "raw_regions": 85,
+        "kept": 63
+      },
+      {
+        "source_range": [
+          3072,
+          4032
+        ],
+        "centroid_ownership": [
+          3168.0,
+          3936.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1638,
+        "raw_regions": 32,
+        "kept": 22
+      },
+      {
+        "source_range": [
+          3840,
+          4800
+        ],
+        "centroid_ownership": [
+          3936.0,
+          4704.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1407,
+        "raw_regions": 37,
+        "kept": 26
+      },
+      {
+        "source_range": [
+          4608,
+          5568
+        ],
+        "centroid_ownership": [
+          4704.0,
+          5132.0
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.1738,
+        "raw_regions": 43,
+        "kept": 14
+      },
+      {
+        "source_range": [
+          4696,
+          5656
+        ],
+        "centroid_ownership": [
+          5132.0,
+          5656
+        ],
+        "model_input": [
+          1,
+          3,
+          736,
+          960
+        ],
+        "elapsed_seconds": 0.102,
+        "raw_regions": 38,
+        "kept": 24
+      }
+    ]
+  },
+  "editable_candidate_only": {
+    "full": {
+      "visible": 2,
+      "hidden_raw_nonempty": 59
+    },
+    "tiled": {
+      "visible": 331,
+      "hidden_raw_nonempty": 4
+    },
+    "background_pixels": 0,
+    "path_nodes": 0,
+    "topology_claim": false
+  },
+  "qa_code_sha256": {
+    "detect.py": "322b7bd48051ca29b4d80206f0108bd58e264625d953f7e7bb8dd072f8c9dbe7",
+    "test_dense.py": "e0eb622f4b203ed5885646b79e34641ff95786f08380c4e4179fb1a4d07e743f",
+    "recognize.py": "82289ceef25aa25f29935e93b0abbde55151f2bd3e441bd27a147a1c9923672f",
+    "score.py": "6b9e4be80b120495b31d31dccabf491fd088406952523449df7fe7099e7ccffc",
+    "editable.py": "500a46611c9cb9195aec370fabed85d4b36d544979e84c4e1e50dbb04ece2b10"
+  }
+}

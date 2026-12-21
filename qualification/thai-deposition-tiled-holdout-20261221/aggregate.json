@@ -1,0 +1,229 @@
+{
+  "source": "44795f12a8768c3925a49ca85588d15ad154b155c1044344385fb357130e893e",
+  "source_svg": "c245b6bf115532057a6f754e88e77272a1eac5fa60af1acfa970ddfbbb644685",
+  "oracle_sha256": "70d61bf31fbcd35dde0db1138bb59f1dce5432939ab221b0288d00422feb53bc",
+  "rights": "CC BY-SA 3.0; PePeEfe and EZBELLA, Commons source revision 1131020059; no source or derivative imagery redistributed",
+  "source_url": "https://commons.wikimedia.org/w/index.php?title=File:Main_depositional_environments_th.svg&oldid=1131020059",
+  "detector": {
+    "detector_module": "81369d51ba38733779a6539738c5bcc65295ca9f64598b48c030da3fa17818ec",
+    "hydration": {
+      "identity": "sha256:332a6a9d25a76842838dec4f1ce998402ff2882d66a05a433cd452fa2e722fdf",
+      "manifest_sha256": "09ed56fe967ebf27e13a79805e2ec528ea36cbdf9312c142524b59af80fcd627",
+      "receipt_sha256": "2921bb3cf10ecd56171e7e5b44d8d71eecedebfd282d7a9e56fdd17331e77a6d",
+      "files": [
+        {
+          "path": "inference.onnx",
+          "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+          "size_bytes": 4826518
+        },
+        {
+          "path": "inference.yml",
+          "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699",
+          "size_bytes": 903
+        }
+      ],
+      "bytes": 4827421
+    },
+    "runtime": {
+      "ort": "1.22.1",
+      "cv2": "4.10.0",
+      "numpy": "2.3.5"
+    }
+  },
+  "recognizer": {
+    "recognizer_module": "44502ed4b24e468ad6fd51dc1128fa630a520d660e402299b76ebb156264480c",
+    "hydration": {
+      "th": {
+        "identity": "sha256:eb0c74d33ce1cf24cb58a18e04ddf7790bc6b3a718b52b289e5573a4bff736ac",
+        "manifest": "6fb74611384939b0bd3a20e29487ead7c256b659f1ecf6657210888e5140bb04",
+        "repeat_receipt": "7051144b453721795f298940dedfd9d5a2e26619639268b4c25c289e3b02cf00",
+        "bytes": 7895682,
+        "files": [
+          {
+            "path": "inference.onnx",
+            "sha256": "27618be66018f8598ac0a526a593f9f1cebf794e7eded93428e8fb016e537f5f",
+            "size_bytes": 7891015
+          },
+          {
+            "path": "inference.yml",
+            "sha256": "f6ba7fefc38ca1ff398ddafa75d67d16e0b3757c4e6c833adffee98a981766c9",
+            "size_bytes": 4667
+          }
+        ],
+        "cache_reopened": true
+      },
+      "en": {
+        "identity": "sha256:55212d046bd4a48797e418c521116dbd2a4b4391b55464832553edcc2de6a11c",
+        "manifest": "c6c1581e07208bb9edb3b3a9baf660cef21374e72ee8db1e970517008d6ff79b",
+        "repeat_receipt": "dad7721d0de43af24c3c7b5483526f6737d7f4561ac2d2505149fbefb2f6fb39",
+        "bytes": 7852387,
+        "files": [
+          {
+            "path": "inference.onnx",
+            "sha256": "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f",
+            "size_bytes": 7848423
+          },
+          {
+            "path": "inference.yml",
+            "sha256": "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067",
+            "size_bytes": 3964
+          }
+        ],
+        "cache_reopened": true
+      }
+    },
+    "network_attempts": []
+  },
+  "detection_passes": [
+    {
+      "name": "full",
+      "view": [
+        0,
+        0,
+        1230,
+        777
+      ],
+      "shape": [
+        1,
+        3,
+        608,
+        960
+      ],
+      "regions": 16,
+      "clipped": 0
+    },
+    {
+      "name": "t00",
+      "view": [
+        0,
+        0,
+        700,
+        480
+      ],
+      "shape": [
+        1,
+        3,
+        672,
+        960
+      ],
+      "regions": 10,
+      "clipped": 2
+    },
+    {
+      "name": "t10",
+      "view": [
+        530,
+        0,
+        1230,
+        480
+      ],
+      "shape": [
+        1,
+        3,
+        672,
+        960
+      ],
+      "regions": 11,
+      "clipped": 1
+    },
+    {
+      "name": "t01",
+      "view": [
+        0,
+        297,
+        700,
+        777
+      ],
+      "shape": [
+        1,
+        3,
+        672,
+        960
+      ],
+      "regions": 6,
+      "clipped": 2
+    },
+    {
+      "name": "t11",
+      "view": [
+        530,
+        297,
+        1230,
+        777
+      ],
+      "shape": [
+        1,
+        3,
+        672,
+        960
+      ],
+      "regions": 6,
+      "clipped": 0
+    }
+  ],
+  "recognizer_calls_per_run": {
+    "th": 36,
+    "en": 36
+  },
+  "cohorts": {
+    "full": {
+      "proposals": 16,
+      "certain_labels": 14,
+      "certain_localized": 12,
+      "certain_exact": 7,
+      "certain_any_raw_exact": 7,
+      "certain_edits": 34,
+      "certain_chars": 166,
+      "uncertain_labels": 3,
+      "all_approx_labels_localized": 15,
+      "unmatched_proposals": 1,
+      "review": 16,
+      "hold": 0,
+      "scope": "approx prior visual boxes IoU≥0.30; exact NFC stripped text; no human gold; unmatched proposals not asserted false positives; leader graph abstain"
+    },
+    "fullplus_tiles": {
+      "proposals": 19,
+      "certain_labels": 14,
+      "certain_localized": 14,
+      "certain_exact": 10,
+      "certain_any_raw_exact": 10,
+      "certain_edits": 6,
+      "certain_chars": 166,
+      "uncertain_labels": 3,
+      "all_approx_labels_localized": 17,
+      "unmatched_proposals": 2,
+      "review": 19,
+      "hold": 0,
+      "scope": "approx prior visual boxes IoU≥0.30; exact NFC stripped text; no human gold; unmatched proposals not asserted false positives; leader graph abstain"
+    }
+  },
+  "replay": {
+    "raw_non_timing_receipts_equal": {
+      "detect.json": true,
+      "rec.json": true,
+      "score.json": true
+    },
+    "exact_crop_hashes_equal": true,
+    "runs": [
+      {
+        "detect.json": "4407052fdaef4c7eb06d1dfa485c65be93f1a036344e46e335b523ecad8a231b",
+        "rec.json": "23bdb8450d0e969c3f0b39f4f4c32a4ba6fdc7d2f3a86209ec2b36a553633ca2",
+        "score.json": "dc9b60a4b157c52843370842fa6e156cb7c8e38321fa31236571bda98f4de2ca"
+      },
+      {
+        "detect.json": "024c20fbfdeb514dfd9cc4d35ab155cc63a988b1c5fad571b135004f2a03b621",
+        "rec.json": "1aeba1a453e87531f636b7ffde455336dac5671b07eb1727a358551b463f29a0",
+        "score.json": "026dfd1a0b03fe9068dfe0b26ffdf67bb0939488a75e54df0de21a509de8feea"
+      }
+    ]
+  },
+  "qualification": {
+    "status": "component candidate and one-source comparison only; not release qualified",
+    "total_detector_forwards": 10,
+    "total_recognizer_forwards": 144,
+    "synthetic_unit_controls": 5,
+    "review_only": true,
+    "graph_role": "abstain",
+    "network_guard_scope": "recognizer Python sockets/DNS, not an OS-level capture"
+  }
+}

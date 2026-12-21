@@ -1,0 +1,173 @@
+name: Synthetic raster topology comparison
+on:
+  push:
+    branches: ['rdte/synthetic-raster-geometry-20261221']
+    paths: ['.github/workflows/synthetic-raster-geometry.yml']
+permissions: {}
+jobs:
+  qualify:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-raster-geometry-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Install pinned public wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/raster-env"
+          "$RUNNER_TEMP/raster-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 numpy==2.3.5 scipy==1.17.0 Pillow==13.0.0
+      - name: Run synthetic raster experiment and independent score
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/raster-pilot"
+          cd "$RUNNER_TEMP/raster-pilot"
+          cat > 'cases.json' <<'END_cases_json'
+          [
+          {"id":"east","nodes":{"a":[10,35,45,65],"b":[125,35,165,65]},"strokes":[[[48,50],[122,50],true]],"truth":[["a","b"]]},
+          {"id":"west","nodes":{"a":[10,35,45,65],"b":[125,35,165,65]},"strokes":[[[122,50],[48,50],true]],"truth":[["b","a"]]},
+          {"id":"south","nodes":{"a":[65,10,105,35],"b":[65,100,105,130]},"strokes":[[[85,38],[85,97],true]],"truth":[["a","b"]]},
+          {"id":"north","nodes":{"a":[65,10,105,35],"b":[65,100,105,130]},"strokes":[[[85,97],[85,38],true]],"truth":[["b","a"]]},
+          {"id":"parallel","nodes":{"a":[12,30,45,100],"b":[125,30,165,100]},"strokes":[[[48,48],[122,48],true],[[48,82],[122,82],true]],"truth":[["a","b"],["a","b"]]},
+          {"id":"arrowless","nodes":{"a":[10,35,45,65],"b":[125,35,165,65]},"strokes":[[[48,50],[122,50],false]],"truth":[]},
+          {"id":"dangling","nodes":{"a":[10,35,45,65],"b":[125,35,165,65]},"strokes":[[[48,50],[92,50],true]],"truth":[]},
+          {"id":"crossing","nodes":{"a":[10,55,35,85],"b":[145,55,170,85],"c":[75,5,105,30],"d":[75,110,105,135]},"strokes":[[[38,70],[142,70],true],[[90,33],[90,107],true]],"truth":[["a","b"],["c","d"]]},
+          {"id":"ambiguous-target","nodes":{"a":[10,45,45,80],"b":[125,30,165,59],"c":[125,65,165,94]},"strokes":[[[48,62],[122,62],true]],"truth":[]},
+          {"id":"self-loop","nodes":{"a":[45,45,100,95]},"strokes":[[[103,60],[135,60],[135,20],[72,20],[72,42],true]],"truth":[["a","a"]]},
+          {"id":"geometry-only","nodes":{"a":[15,20,45,50],"b":[110,80,155,115]},"strokes":[],"truth":[]}
+          ]
+          END_cases_json
+          cat > 'render.py' <<'END_render_py'
+          import json, hashlib, math
+          from pathlib import Path
+          from PIL import Image,ImageDraw
+          P=Path(__file__).parent
+          def render():
+           out=P/"generated";out.mkdir(exist_ok=True)
+           fixtures=json.loads((P/"cases.json").read_text())
+           manifest={}
+           for f in fixtures:
+            img=Image.new("L",(180,140),255);d=ImageDraw.Draw(img)
+            for b in f["nodes"].values():d.rectangle(tuple(b),outline=0,width=1)
+            for s in f["strokes"]:
+             pts=s[:-1];arrow=s[-1];d.line([tuple(p) for p in pts],fill=0,width=1)
+             if arrow:
+              (x,y),(u,v)=pts[-1],pts[-2];L=math.hypot(x-u,y-v);dx,dy=(x-u)/L,(y-v)/L
+              d.polygon([(x,y),(round(x-7*dx+5*dy),round(y-7*dy-5*dx)),(round(x-7*dx-5*dy),round(y-7*dy+5*dx))],fill=0)
+            p=out/(f["id"]+".png");img.save(p);manifest[f["id"]]=hashlib.sha256(p.read_bytes()).hexdigest()
+           return manifest
+          if __name__=="__main__":print(json.dumps(render(),sort_keys=True,indent=2))
+          END_render_py
+          cat > 'reconstruct.py' <<'END_reconstruct_py'
+          """Bounded classical raster proposals: only orthogonal straight directed strokes.
+          No oracle access in detect(); complex components and ambiguities go to review."""
+          import json,math,hashlib,itertools
+          from pathlib import Path
+          import numpy as np
+          from PIL import Image
+          from scipy.ndimage import label,find_objects
+          P=Path(__file__).parent
+          def components(mask):
+           labels,n=label(mask,structure=np.ones((3,3),dtype=int))
+           for i,s in enumerate(find_objects(labels),1):
+            if s is None:continue
+            yield s,(labels[s]==i)
+          def dbox(p,r):
+           x,y=p;l,t,h,b=r
+           return math.hypot(max(l-x,0,x-h),max(t-y,0,y-b))
+          def endpoint(p,nodes,guard=True):
+           ordered=sorted((dbox(p,b),i) for i,b in enumerate(nodes))
+           if not ordered or ordered[0][0]>7:return None
+           if guard and len(ordered)>1 and ordered[1][0]-ordered[0][0]<3:return None
+           return ordered[0][1]
+          def consensus(p,nodes):
+           opts=[endpoint((p[0]+x,p[1]+y),nodes) for x,y in itertools.product((-2,0,2),repeat=2)]
+           return opts[0] if opts[0] is not None and all(x==opts[0] for x in opts) else None
+          def detect(image):
+           a=np.asarray(Image.open(image).convert("L"))<128
+           h,w=a.shape
+           nodes=[]
+           for (ys,xs),mask in components(~a):
+            if ys.start==0 or xs.start==0 or ys.stop==h or xs.stop==w:continue
+            if min(mask.shape)<10 or mask.mean()<.98:continue
+            nodes.append([xs.start-1,ys.start-1,xs.stop,ys.stop])
+           nodes.sort()
+           remaining=a.copy()
+           for l,t,r,b in nodes:remaining[t:b+1,l:r+1]=False
+           proposals=[]
+           for (ys,xs),mask in components(remaining):
+            hh,ww=mask.shape
+            if max(hh,ww)<12:continue
+            if min(hh,ww)>13:proposals.append({"status":"REVIEW_COMPLEX"});continue
+            vertical=hh>ww
+            q=mask.T if vertical else mask
+            left=int(q[:,:9].sum());right=int(q[:,-9:].sum())
+            if max(left,right)<18 or max(left,right)<1.7*min(left,right):
+             proposals.append({"status":"REVIEW_ARROW_UNCERTAIN"});continue
+            # Centerline estimate from orthogonal coordinate median, not oracle.
+            yy,xx=np.where(q)
+            z=int(np.median(yy))
+            p0=(xs.start,ys.start+z) if not vertical else (xs.start+z,ys.start)
+            p1=(xs.stop-1,ys.start+z) if not vertical else (xs.start+z,ys.stop-1)
+            tail,head=(p0,p1) if right>left else (p1,p0)
+            proposals.append({"status":"PROPOSED","tail":tail,"head":head})
+           return nodes,proposals
+          def run():
+           # Oracle deliberately only used by scorer; detect() receives only PNG.
+           cases=json.loads((P/"cases.json").read_text())
+           rows=[]
+           for c in cases:
+            path=P/"generated"/(c["id"]+".png")
+            nodes,props=detect(path)
+            # Map detected boxes to oracle by exact geometry, for independent scoring only.
+            matched={i:next((k for k,b in c["nodes"].items() if b==n),"?") for i,n in enumerate(nodes)}
+            for method,assoc in [("point",endpoint),("independent-endpoint-consensus",consensus)]:
+             emitted=[];reviews=[]
+             for p in props:
+              if p["status"]!="PROPOSED":reviews.append(p["status"]);continue
+              ends=[assoc(p[k],nodes) for k in ("tail","head")]
+              if None in ends:reviews.append("REVIEW_ENDPOINT");continue
+              emitted.append([matched[i] for i in ends])
+             rows.append({"id":c["id"],"method":method,"nodes_detected":len(nodes),"nodes_exact":sum(v!="?" for v in matched.values()),"truth":c["truth"],"emitted":emitted,"reviews":reviews})
+           return {"scope":"synthetic clean monochrome 11 source families; straight orthogonal arrow envelopes only; complex topology review; no model/real world acceptance",
+           "cases_sha256":hashlib.sha256((P/"cases.json").read_bytes()).hexdigest(),"rows":rows}
+          if __name__=="__main__":print(json.dumps(run(),sort_keys=True,indent=2))
+          END_reconstruct_py
+          cat > 'verify.py' <<'END_verify_py'
+          """Independent scorer: compare emitted directed multiset, then verify image digests."""
+          from pathlib import Path
+          import json,hashlib
+          from collections import Counter
+          p=Path(__file__).parent
+          raw=(p/"cases.json").read_bytes()
+          cases={c["id"]:c for c in json.loads(raw)}
+          images=json.loads((p/"frozen-images.json").read_text())
+          assert set(images)==set(cases)
+          for k,digest in images.items():assert hashlib.sha256((p/"generated"/(k+".png")).read_bytes()).hexdigest()==digest
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["cases_sha256"]==hashlib.sha256(raw).hexdigest()
+          summary={}
+          for method in ("point","independent-endpoint-consensus"):
+           rows=[x for x in r["rows"] if x["method"]==method]
+           assert Counter(x["id"] for x in rows)==Counter(cases.keys())
+           correct=false=total=review=exact=node_exact=node_total=0
+           for x in rows:
+            oracle=cases[x["id"]]
+            t=Counter(tuple(z) for z in oracle["truth"])
+            assert t==Counter(tuple(z) for z in x["truth"])
+            e=Counter(tuple(z) for z in x["emitted"])
+            assert all(a in oracle["nodes"] and b in oracle["nodes"] for a,b in e)
+            correct+=sum((e&t).values());false+=sum((e-t).values());total+=sum(t.values())
+            review+=len(x["reviews"]);exact+=e==t
+            node_exact+=x["nodes_exact"];node_total+=len(oracle["nodes"])
+           summary[method]={"correct":correct,"false":false,"expected":total,"review_components":review,"exact_graphs":exact,"figures":len(rows),"nodes_exact":node_exact,"nodes_expected":node_total}
+          print(json.dumps(summary,indent=2,sort_keys=True))
+          END_verify_py
+          py="$RUNNER_TEMP/raster-env/bin/python"
+          "$py" -c 'import sys,numpy,scipy,PIL; print(sys.version,numpy.__version__,scipy.__version__,PIL.__version__)'
+          "$py" render.py > frozen-images.json
+          "$py" render.py | cmp frozen-images.json -
+          "$py" reconstruct.py > receipt.json
+          "$py" reconstruct.py | cmp receipt.json -
+          "$py" verify.py > score.json
+          cat score.json
+          sha256sum cases.json frozen-images.json receipt.json score.json
+          "$py" -c 'import json; r=json.load(open("score.json")); assert all(x["correct"]==6 and x["false"]==0 and x["expected"]==9 and x["nodes_exact"]==24 and x["exact_graphs"]==9 for x in r.values())'

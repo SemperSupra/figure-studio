@@ -1,0 +1,67 @@
+name: Synthetic diagram junction ambiguity diagnostic
+on:
+  push:
+    branches: [qa/uvi-junction-ambiguity-20261221]
+    paths: ['.github/workflows/synthetic-uvi-junction-ambiguity.yml']
+permissions: {}
+jobs:
+  classify:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-junction-ambiguity-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Execute standalone raster mark observation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -V
+          cat > probe.py <<'PY'
+          import hashlib,json
+          W=H=65
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def image(mode,cx,cy):
+           ink=set()
+           if mode=="blank":pass
+           elif mode=="diagonal":
+            for i in range(-18,19):ink.update([(cx+i,cy+i),(cx+i,cy-i)])
+           elif mode=="separate":
+            ink.update((x,20) for x in range(10,31));ink.update((48,y) for y in range(28,56))
+           else:
+            ink.update((x,cy) for x in range(cx-18,cx+19))
+            if mode!="single":
+             ink.update((cx,y) for y in range(cy if "tee" in mode else cy-18,cy+19) if mode!="gap" or abs(y-cy)>4)
+            if "marked" == mode.split("-")[0] or mode=="single":
+             ink.update((cx+i,cy+j) for i in range(-4,5) for j in range(-4,5) if i*i+j*j<=16)
+            if mode=="marked-noise":ink.update([(3,3),(60,58),(8,55)])
+            if mode=="thick":
+             ink.update((x+i,y+j) for x,y in tuple(ink) for i in (-1,0,1) for j in (-1,0,1))
+           assert all(0<=x<W and 0<=y<H for x,y in ink)
+           return b"P5\n65 65\n255\n"+bytes(0 if (x,y) in ink else 255 for y in range(H) for x in range(W))
+          def inspect(raw):
+           typ,dims,maxval,px=raw.split(b"\n",3)
+           w,h=map(int,dims.split());assert typ==b"P5" and maxval==b"255" and w*h==len(px)
+           ink={(i%w,i//w) for i,v in enumerate(px) if v==0}
+           col=[sum(x==i for x,y in ink) for i in range(w)]
+           row=[sum(y==i for x,y in ink) for i in range(h)]
+           xs=[i for i,n in enumerate(col) if n==max(col)]
+           ys=[i for i,n in enumerate(row) if n==max(row)]
+           base=dict(status="REVIEW",center=None,arms=None,dot_pixels=None,semantic_connectivity=None)
+           if min(max(col),max(row))<15 or len(xs)!=1 or len(ys)!=1:return dict(base,reason="no unique long orthogonal axes")
+           x,y=xs[0],ys[0]
+           if x<5 or y<5 or x>w-6 or y>h-6:return dict(base,reason="axes near border")
+           arms=[sum((x+dx*i,y+dy*i) in ink for i in range(5,13))>=7 for dx,dy in [(0,-1),(1,0),(0,1),(-1,0)]]
+           quadrants=[sum((x+dx*i,y+dy*j) in ink for i in range(1,4) for j in range(1,4)) for dx,dy in [(-1,-1),(1,-1),(1,1),(-1,1)]]
+           base.update(center=[x,y],arms=arms,dot_pixels=quadrants)
+           if (x,y) in ink and sum(arms)>=3 and min(quadrants)>=5:
+            return dict(base,status="OBSERVED_MARK",reason="explicit local filled-mark geometry only")
+           return dict(base,reason="missing explicit mark or insufficient local contact; connectivity unknown")
+          cases=[("cross-dot","marked-cross",30,32),("tee-dot","marked-tee",22,24),("offset-noisy-dot","marked-noise",43,42),("cross","cross",33,20),("tee","tee",25,40),("gap","gap",33,35),("separate","separate",33,33),("diagonal","diagonal",31,30),("blank","blank",32,32),("thick","thick",31,33),("single","single",34,34)]
+          rows=[]
+          for id,mode,x,y in cases:
+           raw=image(mode,x,y); rows.append(dict(id=id,image_sha256=sha(raw),**inspect(raw)))
+          receipt=dict(schema=1,scope="synthetic monochrome generic diagram; image-only explicit mark geometry, no connectivity inference",rows=rows)
+          raw=json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()
+          print(raw.decode());print("receipt_sha256",sha(raw))
+          PY
+          sha256sum probe.py
+          python3 probe.py

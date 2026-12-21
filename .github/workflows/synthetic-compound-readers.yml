@@ -1,0 +1,105 @@
+name: Synthetic compound reader comparison
+on:
+  push:
+    branches: ['rdte/synthetic-compound-readers-20261221']
+    paths: ['.github/workflows/synthetic-compound-readers.yml']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-compound-readers-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        reader: [pypdf, pymupdf]
+    steps:
+      - name: Install pinned public reader wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/reader-env"
+          "$RUNNER_TEMP/reader-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
+          "$RUNNER_TEMP/reader-env/bin/python" -c 'import sys,pypdf,pymupdf; print(sys.version,pypdf.__version__,pymupdf.VersionBind)'
+      - name: Check invented fixtures against expected inventory
+        env:
+          READER: ${{ matrix.reader }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/reader-env/bin/python" - "$READER" <<'PY'
+          import hashlib, io, json, os, sys
+          from email.message import EmailMessage
+          from email.parser import BytesParser
+          from email import policy
+          from pypdf import PdfWriter, PdfReader
+          import pymupdf
+          
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          def make_pdf(title, children):
+              w=PdfWriter()
+              w.add_blank_page(width=200,height=200)
+              w.add_metadata({"/Title":title})
+              for name,payload in children:
+                  w.add_attachment(name,payload)
+              b=io.BytesIO()
+              w.write(b)
+              return b.getvalue()
+          
+          def read_tree(blob, impl, prefix=()):
+              if impl=="pypdf":
+                  r=PdfReader(io.BytesIO(blob))
+                  title=r.metadata.title
+                  children=[(name,data) for name,values in r.attachments.items() for data in values]
+              else:
+                  with pymupdf.open(stream=blob,filetype="pdf") as r:
+                      title=r.metadata["title"]
+                      children=[(r.embfile_info(i)["name"],r.embfile_get(i)) for i in range(r.embfile_count())]
+              rows=[]
+              for name,data in children:
+                  path=prefix+(name,)
+                  rows.append((path,digest(data)))
+                  if data.startswith(b"%PDF-"):
+                      rows.extend(read_tree(data,impl,path)[1])
+              return title, sorted(rows)
+          
+          def mail_occurrences(data):
+              message=EmailMessage()
+              message["Subject"]="Illustrative document"
+              message.set_content("Example material")
+              child=EmailMessage()
+              child["Subject"]="Illustrative forwarded document"
+              child.set_content("Reference only")
+              child.add_attachment(data,maintype="application",subtype="pdf",filename="copy.pdf")
+              message.add_attachment(data,maintype="application",subtype="pdf",filename="original.pdf")
+              message.add_attachment(child)
+              root=BytesParser(policy=policy.default).parsebytes(message.as_bytes())
+              rows=[]
+              def visit(part,path=(),context=""):
+                  if part["Subject"]: context=str(part["Subject"])
+                  if part.is_multipart():
+                      for i,p in enumerate(part.iter_parts()): visit(p,path+(i,),context)
+                  elif part.get_filename():
+                      rows.append((path,context,digest(part.get_payload(decode=True))))
+              visit(root)
+              assert len(rows)==2 and len({x[0] for x in rows})==2 and len({x[1] for x in rows})==2 and len({x[2] for x in rows})==1
+              return len(rows)
+          
+          impl=sys.argv[1]
+          assert impl in ("pypdf","pymupdf")
+          for lang, label in (("en","Example exhibit"),("de","Beispiel Ausstellung"),("th","ตัวอย่างนิทรรศการ")):
+              payload=(label+"\n").encode()
+              inner=make_pdf(label,[("notes.txt",payload)])
+              root=make_pdf(label,[("a.pdf",inner),("b.pdf",inner)])
+              expected=sorted([((n,),digest(inner)) for n in ("a.pdf","b.pdf")]+[((n,"notes.txt"),digest(payload)) for n in ("a.pdf","b.pdf")])
+              title, rows=read_tree(root,impl)
+              assert title==label and rows==expected,(lang,impl,title,rows,expected)
+              writer=PdfWriter()
+              writer.add_page(PdfReader(io.BytesIO(root)).pages[0])
+              out=io.BytesIO()
+              writer.write(out)
+              lost=read_tree(out.getvalue(),impl)[1]
+              assert lost==[],(lang,impl,lost)
+              assert mail_occurrences(root)==2
+              print(json.dumps({"locale":lang,"reader":impl,"descendant_occurrences":len(rows),"unique_descendant_digests":len({v for _,v in rows}),"page_only_descendants":len(lost),"mail_occurrences":2,"title_exact":True},ensure_ascii=False))
+          print("PASS: synthetic reader comparison; metadata, nested attachments and occurrence checks only")
+          PY

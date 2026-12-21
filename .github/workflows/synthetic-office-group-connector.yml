@@ -1,0 +1,105 @@
+name: Synthetic office group connector roundtrip
+on:
+  push:
+    branches: [qa/office-group-connector-20261221]
+    paths: ['.github/workflows/synthetic-office-group-connector.yml']
+permissions: {}
+jobs:
+  diagnostic:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/office-group-connector-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Provision distribution office only
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v soffice >/dev/null || ! dpkg-query -W -f='${Status}' libreoffice-impress 2>/dev/null | grep -q 'install ok installed'; then
+            sudo apt-get -q update
+            sudo apt-get -q install -y --no-install-recommends libreoffice-impress fonts-dejavu-core
+          fi
+          soffice --version
+      - name: Actual editable group and connector roundtrip
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,tempfile,zipfile,xml.etree.ElementTree as ET
+          P=pathlib.Path
+          N={"office":"urn:oasis:names:tc:opendocument:xmlns:office:1.0","style":"urn:oasis:names:tc:opendocument:xmlns:style:1.0","draw":"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0","svg":"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0","text":"urn:oasis:names:tc:opendocument:xmlns:text:1.0","fo":"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0","a":"http://schemas.openxmlformats.org/drawingml/2006/main","p":"http://schemas.openxmlformats.org/presentationml/2006/main"}
+          ns=' '.join(f'xmlns:{k}="{v}"' for k,v in N.items() if k not in ('a','p'))
+          M='application/vnd.oasis.opendocument.presentation'
+          content=f'''<?xml version="1.0" encoding="UTF-8"?>
+          <office:document-content {ns} office:version="1.3"><office:automatic-styles>
+          <style:style style:name="box" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#88ccff" draw:stroke="solid" svg:stroke-color="#224466" svg:stroke-width="0.03cm" draw:textarea-horizontal-align="center" draw:textarea-vertical-align="middle"/></style:style>
+          <style:style style:name="txt" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="18pt"/></style:style>
+          </office:automatic-styles><office:body><office:presentation><draw:page draw:name="One" draw:master-page-name="Default">
+          <draw:g draw:name="stage-group"><draw:rect draw:id="stage-a" draw:style-name="box" svg:x="2cm" svg:y="3cm" svg:width="4cm" svg:height="2cm"><text:p text:style-name="txt">Alpha 42</text:p></draw:rect>
+          <draw:rect draw:id="stage-b" draw:style-name="box" svg:x="10cm" svg:y="6cm" svg:width="5cm" svg:height="3cm"><text:p text:style-name="txt">Größe 7</text:p></draw:rect>
+          <draw:connector draw:id="edge" draw:start-shape="stage-a" draw:start-glue-point="1" draw:end-shape="stage-b" draw:end-glue-point="3" svg:x1="6cm" svg:y1="4cm" svg:x2="10cm" svg:y2="7.5cm" draw:style-name="box"/></draw:g></draw:page></office:presentation></office:body></office:document-content>'''
+          styles=f'''<?xml version="1.0" encoding="UTF-8"?>
+          <office:document-styles {ns} office:version="1.3"><office:styles/><office:automatic-styles><style:page-layout style:name="DefaultLayout"><style:page-layout-properties fo:page-width="28cm" fo:page-height="21cm" style:print-orientation="landscape"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Default" style:page-layout-name="DefaultLayout"/></office:master-styles></office:document-styles>'''
+          manifest=f'''<?xml version="1.0" encoding="UTF-8"?>
+          <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="{M}" manifest:version="1.3"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/></manifest:manifest>'''
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def build(path):
+           with zipfile.ZipFile(path,"w") as z:
+            for name,body in [('mimetype',M),('content.xml',content),('styles.xml',styles),('META-INF/manifest.xml',manifest)]:
+             z.writestr(zipfile.ZipInfo(name,(2000,1,1,0,0,0)),body.encode())
+          def convert(inp,out,fmt,profile):
+           out.mkdir()
+           cmd=["soffice","-env:UserInstallation="+profile.as_uri(),"--headless","--convert-to",fmt,"--outdir",str(out),str(inp)]
+           q=subprocess.run(cmd,capture_output=True,text=True,timeout=120)
+           print("conversion",fmt,q.returncode,q.stdout.strip(),q.stderr.strip())
+           target=out/(inp.stem+"."+fmt.split(":")[0])
+           assert q.returncode==0 and target.is_file() and target.stat().st_size>0
+           return target
+          
+          def label(e,query):
+           return "".join("".join(p.itertext()) for p in e.findall(query,N))
+          def od(path):
+           with zipfile.ZipFile(path) as z: root=ET.fromstring(z.read("content.xml"))
+           page=root.find(".//draw:page",N);groups=page.findall("draw:g",N)
+           ident=lambda e: e.get("{"+N["draw"]+"}id") or e.get("{http://www.w3.org/XML/1998/namespace}id")
+           q=lambda e,k:e.get("{"+N["draw"]+"}"+k)
+           shapes=[];edges=[]
+           for g in groups:
+            for e in g:
+             kind=e.tag.split("}")[-1]
+             if kind=="connector":edges.append({"start":q(e,"start-shape"),"end":q(e,"end-shape"),"ports":[q(e,"start-glue-point"),q(e,"end-glue-point")],"xy":[e.get("{"+N["svg"]+"}"+k) for k in ("x1","y1","x2","y2")]})
+             else:shapes.append({"kind":kind,"id":ident(e),"text":label(e,".//text:p")})
+           return {"group_count":len(groups),"page_count":len(root.findall(".//draw:page",N)),"group_members":shapes,"edges":edges,"all_pictures":len(root.findall(".//draw:image",N))}
+          def pp(path):
+           with zipfile.ZipFile(path) as z:
+            root=ET.fromstring(z.read("ppt/slides/slide1.xml"));pages=sum(bool(re.fullmatch(r"ppt/slides/slide\d+\.xml",n)) for n in z.namelist())
+           groups=root.findall(".//p:spTree/p:grpSp",N); shapes=[];edges=[]
+           for g in groups:
+            for e in g:
+             kind=e.tag.split("}")[-1]
+             if kind=="sp":
+              cn=e.find("p:nvSpPr/p:cNvPr",N);shapes.append({"kind":kind,"id":cn.get("id"),"text":label(e,".//a:t")})
+             if kind=="cxnSp":
+              c=e.find("p:nvCxnSpPr/p:cNvCxnSpPr",N)
+              start=c.find("a:stCxn",N);end=c.find("a:endCxn",N)
+              x=e.find("p:spPr/a:xfrm",N)
+              o=x.find("a:off",N) if x is not None else None; ex=x.find("a:ext",N) if x is not None else None
+              edges.append({"start":start.get("id") if start is not None else None,"end":end.get("id") if end is not None else None,"ports":[start.get("idx") if start is not None else None,end.get("idx") if end is not None else None],"xy":[o.get("x"),o.get("y"),ex.get("cx"),ex.get("cy")] if o is not None and ex is not None else [None]*4})
+           return {"group_count":len(groups),"page_count":pages,"group_members":shapes,"edges":edges,"all_pictures":len(root.findall(".//p:pic",N))}
+          def check(o):
+           shapes=o["group_members"];ids={s["id"]:s["text"] for s in shapes if s["id"] is not None}
+           exact=sorted(s["text"] for s in shapes)==["Alpha 42","Größe 7"] and len(shapes)==2
+           refs=[(ids.get(e["start"]),ids.get(e["end"])) for e in o["edges"]]
+           return {"group_and_labels":o["group_count"]==1 and o["page_count"]==1 and o["all_pictures"]==0 and exact,"resolved_directed_edge":refs==[("Alpha 42","Größe 7")],"connector_geometry_present":len(o["edges"])==1 and all(v is not None for v in o["edges"][0]["xy"]),"ports_observed":len(o["edges"])==1 and all(v is not None for v in o["edges"][0]["ports"])}
+          with tempfile.TemporaryDirectory() as td:
+           d=P(td);src=d/"toy.odp";build(src)
+           pptx=convert(src,d/"to-pptx","pptx:Impress MS PowerPoint 2007 XML",d/"profile-a")
+           back=convert(pptx,d/"to-odp","odp:impress8",d/"profile-b")
+           obs=dict(zip(("odp","pptx","odp-back"),(od(src),pp(pptx),od(back))))
+           checks={k:check(o) for k,o in obs.items()}
+           assert all(checks["odp"].values()),checks
+           result={"scope":"synthetic grouped editable shapes with connector ODP-PPTX-ODP via LibreOffice, not Microsoft Office or native Studio","version":subprocess.check_output(["soffice","--version"],text=True).strip(),"artifact_sha256":{k:sha(p.read_bytes()) for k,p in zip(obs,(src,pptx,back))},"observations":obs,"checks":checks,"status":"REVIEW"}
+           raw=json.dumps(result,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+           print(raw.decode());print("receipt_sha256",sha(raw))
+          PY
+          sha256sum probe.py
+          python3 probe.py

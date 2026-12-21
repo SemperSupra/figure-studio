@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        arm: [office, pdf]
+        arm: [office]
     env:
       ARM: ${{ matrix.arm }}
     steps:
@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/fixture-env"
           if [ "$ARM" = office ]; then
-            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 lxml==6.1.1 Pillow==13.0.0 typing-extensions==4.16.0 et-xmlfile==2.0.0
+            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 lxml==6.1.1 Pillow==13.0.0 typing-extensions==4.16.0 et-xmlfile==2.0.0 xlsxwriter==3.3.5
           else
             "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
           fi

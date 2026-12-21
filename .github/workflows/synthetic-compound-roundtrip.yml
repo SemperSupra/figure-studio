@@ -1,0 +1,335 @@
+name: Synthetic document semantic roundtrip
+on:
+  push:
+    branches: ['rdte/synthetic-compound-roundtrip-20261221']
+    paths: ['.github/workflows/synthetic-compound-roundtrip.yml']
+permissions: {}
+jobs:
+  witness:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-compound-roundtrip-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [office, pdf-form]
+    steps:
+      - name: Install pinned public reader wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/fixture-env"
+          if [ "${{ matrix.arm }}" = office ]; then
+            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 python-docx==1.2.0 python-pptx==1.0.2 openpyxl==3.1.5 lxml==6.1.1 typing_extensions==4.16.0 Pillow==13.0.0 XlsxWriter==3.3.5 et-xmlfile==2.0.0
+          else
+            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
+          fi
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip check
+          "$RUNNER_TEMP/fixture-env/bin/python" --version
+      - name: Office package and library semantic witness
+        if: matrix.arm == 'office'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          """Synthetic-only OOXML semantic witnesses, no native application or macro execution.
+          Authors with python-docx, python-pptx, openpyxl; independently inspect OOXML ZIP/XML.
+          Dependencies: python-docx==1.2.0 python-pptx==1.0.2 openpyxl==3.1.5
+          All fixtures generated in memory from fictional, inert text; no user file input.
+          """
+          import hashlib
+          import io
+          import json
+          import posixpath
+          import struct
+          import sys
+          import zlib
+          from importlib.metadata import version
+          from zipfile import ZipFile
+          from xml.etree import ElementTree as ET
+          
+          from docx import Document
+          from openpyxl import Workbook, load_workbook
+          from openpyxl.comments import Comment
+          from pptx import Presentation
+          from pptx.util import Inches
+          
+          NS = {
+              'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+              'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
+              'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
+              's': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+              'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+              'pr': 'http://schemas.openxmlformats.org/package/2006/relationships',
+              'dc': 'http://purl.org/dc/elements/1.1/',
+          }
+          
+          def q(prefix, tag):
+              return '{' + NS[prefix] + '}' + tag
+          
+          
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+          
+          
+          def saved(obj):
+              out = io.BytesIO()
+              obj.save(out)
+              return out.getvalue()
+          
+          
+          class Package:
+              def __init__(self, raw):
+                  self.zip = ZipFile(io.BytesIO(raw))
+          
+              def xml(self, path):
+                  return ET.fromstring(self.zip.read(path))
+          
+              def relations(self, part):
+                  base, name = posixpath.split(part)
+                  rels = posixpath.join(base, '_rels', name + '.rels')
+                  result = {}
+                  for edge in self.xml(rels).findall('pr:Relationship', NS):
+                      target = edge.attrib['Target']
+                      assert edge.get('TargetMode') != 'External', 'fictional fixtures must have local relationships only'
+                      resolved = target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join(base, target))
+                      assert resolved in self.zip.namelist(), (part, resolved)
+                      result[edge.attrib['Id']] = (edge.attrib['Type'].rsplit('/', 1)[-1], resolved)
+                  return result
+          
+              def target(self, part, kind):
+                  values = [target for typ, target in self.relations(part).values() if typ == kind]
+                  assert len(values) == 1, (part, kind, values)
+                  return values[0]
+          
+              def title(self):
+                  return self.xml('docProps/core.xml').findtext('dc:title', namespaces=NS)
+          
+          
+          def strings(root, path):
+              return ''.join(node.text or '' for node in root.findall(path, NS))
+          
+          
+          def witness_word(raw, values):
+              p = Package(raw)
+              rel = p.target('word/document.xml', 'comments')
+              body = p.xml('word/document.xml')
+              comment = p.xml(rel)
+              rows = {node.attrib[q('w', 'id')]: strings(node, './/w:t') for node in comment.findall('w:comment', NS)}
+              starts = [node.attrib[q('w', 'id')] for node in body.findall('.//w:commentRangeStart', NS)]
+              ends = [node.attrib[q('w', 'id')] for node in body.findall('.//w:commentRangeEnd', NS)]
+              refs = [node.attrib[q('w', 'id')] for node in body.findall('.//w:commentReference', NS)]
+              assert len(rows) == 2 and list(rows.values()) == values and starts == ends == refs == list(rows), (rows, starts, ends, refs)
+              d = Document(io.BytesIO(raw))
+              assert [c.text for c in d.comments] == values
+              return {'comments': len(rows), 'range_anchors': len(starts), 'comment_part_edges': 1,
+                      'title': p.title(), 'reader_title': d.core_properties.title}
+          
+          
+          def word(label):
+              d = Document()
+              d.core_properties.title = label
+              values = [label + ' / A', label + ' / B']
+              for value in values:
+                  run = d.add_paragraph().add_run(value)
+                  d.add_comment(run, text=value, author='Example reviewer', initials='ER')
+              raw = saved(d)
+              before = witness_word(raw, values)
+              assert before['title'] == before['reader_title'] == label
+              # Real library open-and-save roundtrip; package and reader semantics must agree again.
+              after = witness_word(saved(Document(io.BytesIO(raw))), values)
+              assert after == before, (before, after)
+              return before
+          
+          
+          def witness_excel(raw, label):
+              p = Package(raw)
+              workbook = 'xl/workbook.xml'
+              rels = p.relations(workbook)
+              sheets = p.xml(workbook).findall('s:sheets/s:sheet', NS)
+              expected = [('Visible', 'visible'), ('Retained', 'hidden'), ('Reference', 'veryHidden')]
+              actual = [(node.attrib['name'], node.get('state', 'visible')) for node in sheets]
+              assert actual == expected, actual
+              comments = []
+              for node in sheets:
+                  if node.attrib['name'] == 'Visible':
+                      continue
+                  sheet = rels[node.attrib[q('r', 'id')]][1]
+                  comment = p.target(sheet, 'comments')
+                  rows = p.xml(comment).findall('s:commentList/s:comment', NS)
+                  assert len(rows) == 1 and rows[0].attrib['ref'] == 'A1' and strings(rows[0], './/s:t') == label
+                  comments.append((node.attrib['name'], 'A1'))
+              b = load_workbook(io.BytesIO(raw))
+              assert [(s.title, s.sheet_state) for s in b] == expected
+              assert [(s.title, 'A1') for s in b if s['A1'].comment and s['A1'].comment.text == label] == comments
+              return {'sheet_states': actual, 'hidden_sheet_comments': comments, 'title': p.title(), 'reader_title': b.properties.title}
+          
+          
+          def excel(label):
+              b = Workbook()
+              b.active.title = 'Visible'
+              b.properties.title = label
+              for name, state in [('Retained', 'hidden'), ('Reference', 'veryHidden')]:
+                  s = b.create_sheet(name)
+                  s.sheet_state = state
+                  s['A1'] = label
+                  s['A1'].comment = Comment(label, 'Example reviewer')
+              raw = saved(b)
+              before = witness_excel(raw, label)
+              assert before['title'] == before['reader_title'] == label
+              assert witness_excel(saved(load_workbook(io.BytesIO(raw))), label) == before
+              return before
+          
+          
+          def png():
+              # Tiny inert RGB image generated without external files.
+              def chunk(tag, data):
+                  return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+              return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\x00\x41\x82\xc3')) + chunk(b'IEND', b'')
+          
+          
+          def witness_powerpoint(raw, label, digest):
+              p = Package(raw)
+              pres = 'ppt/presentation.xml'
+              rels = p.relations(pres)
+              slide_ids = p.xml(pres).findall('p:sldIdLst/p:sldId', NS)
+              assert len(slide_ids) == 2
+              targets, hidden, notes, image_edges = [], [], [], []
+              for i, node in enumerate(slide_ids):
+                  slide = rels[node.attrib[q('r', 'id')]][1]
+                  root = p.xml(slide)
+                  hidden.append(root.get('show', '1') == '0')
+                  note_part = p.target(slide, 'notesSlide')
+                  expected = label + ' / ' + str(i + 1)
+                  note_texts = [n.text for n in p.xml(note_part).findall('.//a:t', NS)]
+                  assert expected in note_texts, note_texts
+                  notes.append(expected)
+                  img = root.findall('.//a:blip', NS)
+                  assert len(img) == 1
+                  image_rid = img[0].attrib[q('r', 'embed')]
+                  kind, target = p.relations(slide)[image_rid]
+                  assert kind == 'image' and sha(p.zip.read(target)) == digest
+                  targets.append(target)
+                  image_edges.append((slide, image_rid))
+              assert hidden == [False, True] and len(set(image_edges)) == 2 and len(set(targets)) == 1
+              pr = Presentation(io.BytesIO(raw))
+              assert [s.notes_slide.notes_text_frame.text for s in pr.slides] == notes
+              assert [sha(s.shapes[0].image.blob) for s in pr.slides] == [digest, digest]
+              return {'slides': len(slide_ids), 'hidden_package_only': hidden, 'notes': len(notes),
+                      'image_reference_edges': len(image_edges), 'image_target_parts': len(set(targets)),
+                      'image_sha256': digest, 'title': p.title(), 'reader_title': pr.core_properties.title}
+          
+          
+          def powerpoint(label):
+              pr = Presentation()
+              pr.core_properties.title = label
+              image = png()
+              for i in range(2):
+                  slide = pr.slides.add_slide(pr.slide_layouts[6])
+                  slide.notes_slide.notes_text_frame.text = label + ' / ' + str(i + 1)
+                  slide.shapes.add_picture(io.BytesIO(image), Inches(1), Inches(1), width=Inches(1))
+                  if i:
+                      # Library lacks public hidden-slide API; intentionally author native p:sld show=0.
+                      # Independent *package* oracle checks preservation; not independent native application evidence.
+                      slide._element.set('show', '0')
+              raw = saved(pr)
+              before = witness_powerpoint(raw, label, sha(image))
+              assert before['title'] == before['reader_title'] == label
+              assert witness_powerpoint(saved(Presentation(io.BytesIO(raw))), label, sha(image)) == before
+              return before
+          
+          
+          def main():
+              rows = []
+              for lang, label in [('en', 'Fictional example'), ('de', 'Fiktives Beispiel – Büro'), ('th', 'ตัวอย่างสมมติ')]:
+                  for name, check in [('docx', word), ('xlsx', excel), ('pptx', powerpoint)]:
+                      try:
+                          rows.append({'lang': lang, 'format': name, 'status': 'PASS', 'result': check(label)})
+                      except Exception as exc:
+                          rows.append({'lang': lang, 'format': name, 'status': 'FAIL', 'error': repr(exc)})
+              failures = sum(row['status'] != 'PASS' for row in rows)
+              print(json.dumps({'scope': 'synthetic author/open-save roundtrip and package/reader semantics; not application conformance',
+                                'python': sys.version.split()[0], 'versions': {n: version(n) for n in ['python-docx', 'python-pptx', 'openpyxl']},
+                                'pass': len(rows)-failures, 'fail': failures, 'rows': rows}, ensure_ascii=False, sort_keys=True))
+              return bool(failures)
+          
+          
+          if __name__ == '__main__':
+              raise SystemExit(main())
+          PY
+      - name: PDF form values and surrounding artifact roster
+        if: matrix.arm == 'pdf-form'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          """Fictional PDF form-fill / annotation / attachment preservation witness.
+          Only in-memory inert fixtures; no active content, external references, or real files.
+          """
+          import hashlib
+          import io
+          import json
+          import pymupdf
+          from pypdf import PdfReader, PdfWriter
+          
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          def fixture(locale, label):
+              doc = pymupdf.open()
+              doc.set_metadata({"title": label, "author": "Synthetic example"})
+              for index in range(2):
+                  page = doc.new_page()
+                  page.add_text_annot((100, 100), f"{label} {index}")
+                  w = pymupdf.Widget()
+                  w.field_name = f"field_{index}"
+                  w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                  w.field_value = f"initial-{index}"
+                  w.rect = pymupdf.Rect(100, 180, 400, 220)
+                  page.add_widget(w)
+              data = label.encode("utf-8")
+              for name in ("notes-a.txt", "notes-b.txt"):
+                  doc.embfile_add(name, data, filename=name, desc="Synthetic plain text")
+              return doc.tobytes()
+          
+          def pypdf_view(blob):
+              r = PdfReader(io.BytesIO(blob))
+              notes = []
+              for i, p in enumerate(r.pages):
+                  for ref in p.get("/Annots", []):
+                      annot = ref.get_object()
+                      if annot.get("/Subtype") == "/Text":
+                          notes.append((i, str(annot["/Contents"])))
+              return {"title": r.metadata.title, "notes": notes,
+                      "fields": {n: str(v.get("/V")) for n, v in r.get_fields().items()},
+                      "attachments": sorted((n, digest(b)) for n, vs in r.attachments.items() for b in vs)}
+          
+          def mupdf_view(blob):
+              with pymupdf.open(stream=blob,filetype="pdf") as r:
+                  return {"title": r.metadata["title"],
+                          "notes": [(i,a.info["content"]) for i,p in enumerate(r) for a in p.annots() if a.type[1]=="Text"],
+                          "fields": {w.field_name: w.field_value for p in r for w in p.widgets()},
+                          "attachments": sorted((n,digest(r.embfile_get(n))) for n in r.embfile_names())}
+          
+          def main():
+              rows = []
+              for locale, label in (("en","Example exhibit"),("de","Prüfnotiz München"),("th","ตัวอย่างนิทรรศการ")):
+                  blob = fixture(locale, label)
+                  expected = {"title": label, "notes": [(i,f"{label} {i}") for i in range(2)],
+                              "fields": {"field_0":"initial-0","field_1":"initial-1"},
+                              "attachments": [(n,digest(label.encode())) for n in ("notes-a.txt","notes-b.txt")]}
+                  assert pypdf_view(blob) == expected, (locale,"pypdf source")
+                  assert mupdf_view(blob) == expected, (locale,"mupdf source")
+                  w = PdfWriter(clone_from=io.BytesIO(blob))
+                  w.update_page_form_field_values(w.pages[1], {"field_1": f"accepted-{locale}"}, auto_regenerate=False)
+                  out = io.BytesIO()
+                  w.write(out)
+                  result = out.getvalue()
+                  expected["fields"]["field_1"] = f"accepted-{locale}"
+                  assert pypdf_view(result) == expected, (locale,"pypdf fill")
+                  assert mupdf_view(result) == expected, (locale,"mupdf fill")
+                  rows.append({"locale":locale,"readers":2,"fields":2,"target_changed":True,
+                               "sibling_unchanged":True,"note_occurrences":2,"attachment_occurrences":2,
+                               "unique_attachment_digests":1,"title_preserved":True})
+              print(json.dumps({"scope":"BENIGN_FORM_VALUE_AND_ARTIFACT_ROSTER_NOT_VISUAL_FIDELITY","cases":rows},sort_keys=True))
+          if __name__=="__main__":
+              main()
+          PY

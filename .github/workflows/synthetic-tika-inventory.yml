@@ -1,0 +1,86 @@
+name: Synthetic Tika inventory comparison
+on:
+  push:
+    branches: ['rdte/synthetic-compound-readers-20261221']
+    paths: ['.github/workflows/synthetic-tika-inventory.yml']
+permissions: {}
+jobs:
+  inventory:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-compound-readers-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Acquire pinned public distribution and fixture author
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --max-time 120 --max-filesize 300000000 https://dlcdn.apache.org/tika/4.3.0/tika-app-4.3.0.zip -o tika-app-4.3.0.zip
+          echo 'f5a54606a384f9658c33227630e7daa40589cfc74d852749c726a8bfbbcf6bb6566f4cb77880c1697b7e0eed3f1d5fa510bb1ffc9249793282b8239513036a61  tika-app-4.3.0.zip' | sha512sum -c -
+          unzip -q tika-app-4.3.0.zip -d tika
+          jar=$(find "$RUNNER_TEMP/tika" -type f -name 'tika-app-4.3.0.jar' -print -quit)
+          test -n "$jar"
+          echo "TIKA_JAR=$jar" >> "$GITHUB_ENV"
+          java -version
+          java -jar "$jar" --version
+          python3 -m venv "$RUNNER_TEMP/fixture-env"
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4
+      - name: Compare recursive metadata with synthetic attachment roster
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          import collections, io, json, os, pathlib, subprocess, tempfile
+          from email.message import EmailMessage
+          from pypdf import PdfWriter
+          jar=os.environ["TIKA_JAR"]
+          def pdf(title,children):
+              w=PdfWriter()
+              w.add_blank_page(width=200,height=200)
+              w.add_metadata({"/Title":title})
+              for n,b in children: w.add_attachment(n,b)
+              out=io.BytesIO()
+              w.write(out)
+              return out.getvalue()
+          def inspect(p):
+              cmd=["java","-Xmx512m","-jar",jar,"-J","-t","--maxEmbeddedDepth=8","--maxEmbeddedCount=32","--digest=sha256",str(p)]
+              c=subprocess.run(cmd,capture_output=True,text=True,timeout=45,check=True)
+              records=json.loads(c.stdout)
+              assert isinstance(records,list)
+              if c.stderr: print("parser diagnostics:",c.stderr[-2000:])
+              return records
+          def scalar(value):
+              return value[0] if isinstance(value,list) and value else value
+          failures=0
+          with tempfile.TemporaryDirectory() as d:
+              base=pathlib.Path(d)
+              for lang,label in (("en","Example exhibit"),("de","Beispiel Ausstellung"),("th","ตัวอย่างนิทรรศการ")):
+                  leaf=(label+"\n").encode()
+                  nested=pdf(label,[("notes.txt",leaf)])
+                  root=pdf(label,[("a.pdf",nested),("b.pdf",nested)])
+                  m=EmailMessage()
+                  m["Subject"]="Illustrative document"
+                  m.set_content("Example material")
+                  m.add_attachment(root,maintype="application",subtype="pdf",filename="copy1.pdf")
+                  m.add_attachment(root,maintype="application",subtype="pdf",filename="copy2.pdf")
+                  for kind,data,expected in (("pdf",root,{"a.pdf":1,"b.pdf":1,"notes.txt":2}),("eml",m.as_bytes(),{"copy1.pdf":1,"copy2.pdf":1,"a.pdf":2,"b.pdf":2,"notes.txt":4})):
+                      p=base/(lang+"."+kind)
+                      p.write_bytes(data)
+                      try:
+                          rows=inspect(p)
+                          names=collections.Counter()
+                          paths=[]
+                          evidence=[]
+                          for x in rows:
+                              name=scalar(x.get("tk:resource-name"))
+                              if name in expected:
+                                  names[name]+=1
+                                  paths.append(scalar(x.get("tk:embedded-id-path")))
+                                  evidence.append({"name":name,"id_path":paths[-1],"digest_keys":sorted(k for k in x if "digest" in k.lower())})
+                          ok=names==expected and len(paths)==len(set(paths)) and all(paths)
+                          print(json.dumps({"locale":lang,"container":kind,"rows":len(rows),"expected":expected,"actual":dict(names),"unique_paths":len(set(paths)),"oracle_pass":bool(ok),"evidence":evidence},ensure_ascii=False))
+                          if not ok: failures+=1
+                      except Exception as e:
+                          failures+=1
+                          print(json.dumps({"locale":lang,"container":kind,"error":str(e)[:800]}))
+          print("FAILED_CASES",failures)
+          raise SystemExit(1 if failures else 0)
+          PY

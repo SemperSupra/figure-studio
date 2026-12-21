@@ -1,4 +1,4 @@
-name: Synthetic native source inventory witness
+name: Synthetic native locator boundary witness
 on:
   push:
     branches: ['rdte/synthetic-compound-readers-20261221']
@@ -13,11 +13,11 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        format: [eml, csv]
+        arm: [text, mail]
     steps:
-      - name: Independently derive exact native source anchors
+      - name: Execute independent fictional boundary checks
         env:
-          FORMAT: ${{ matrix.format }}
+          ARM: ${{ matrix.arm }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -26,50 +26,34 @@ jobs:
           from email.parser import BytesParser
           from email import policy
           h=lambda b:hashlib.sha256(b).hexdigest()
-          def mime(label, due):
-              m=EmailMessage(); m['Message-ID']='<exhibit@example.invalid>'; m.set_content(label)
-              m.add_attachment(due.encode(),maintype='text',subtype='plain',filename='note.txt')
-              m.set_boundary('ExampleBoundary')
-              return m.as_bytes(policy=policy.SMTP)
-          def table(label,due):
-              f=io.StringIO(newline=''); w=csv.writer(f); w.writerow(['label','forecast']); w.writerow([label,due]); return f.getvalue().encode()
-          fmt=os.environ['FORMAT']
-          def derive(b):
-              if fmt=='eml':
-                  parts=list(BytesParser(policy=policy.default).parsebytes(b).walk())
-                  return {f'part:{i}':h(p.get_payload(decode=True)) for i,p in enumerate(parts) if not p.is_multipart()}
-              rows=list(csv.reader(io.StringIO(b.decode(),newline='')))
-              return {f'row:{i}':h(json.dumps(row,ensure_ascii=False).encode()) for i,row in enumerate(rows,1)}
-          def resolve(inventory,key):
-              if key not in inventory: raise ValueError('unknown anchor')
-              return inventory[key]
-          def catalog(records):
-              out={}
-              for project,occ,rev,b in records:
-                  key=(project,occ,rev)
-                  if key in out and out[key]!=h(b): raise ValueError('revision collision')
-                  out[key]=h(b)
-              return out
-          def rejected(fn):
-              try: fn()
-              except ValueError: return
-              raise AssertionError('negative accepted')
           n=neg=0
           for label in ('Exhibit','Ausstellung','นิทรรศการ'):
-              make=mime if fmt=='eml' else table
-              old=make(label,'2027-04-04'); new=make(label,'2027-04-11')
-              a,b=derive(old),derive(new)
-              expected={'part:1','part:2'} if fmt=='eml' else {'row:1','row:2'}
-              assert set(a)==set(b)==expected and h(old)!=h(new)
-              key='part:2' if fmt=='eml' else 'row:2'
-              assert resolve(a,key)!=resolve(b,key)
-              if fmt=='eml': assert a[key]==h(b'2027-04-04')
-              else: assert a[key]==h(json.dumps([label,'2027-04-04'],ensure_ascii=False).encode())
-              records=[('gallery','record-1','1',old),('catalog','record-1','1',old),('gallery','record-2','1',old),('gallery','record-1','2',new)]
-              manifest=catalog(records+[records[0]])
-              assert len(manifest)==4 and len(set(manifest.values()))==2
-              rejected(lambda:resolve(a,'missing:99')); neg+=1
-              rejected(lambda:catalog(records+[('gallery','record-1','1',new)])); neg+=1
+              if os.environ['ARM']=='text':
+                  raw=('name,notes\r\n"'+label+'","line one\r\nline two"\r\n').encode()
+                  rows=list(csv.reader(io.StringIO(raw.decode(),newline=''),strict=True))
+                  assert rows==[['name','notes'],[label,'line one\r\nline two']]
+                  assert len(raw.splitlines())==3 and len(rows)==2
+                  assert h(raw)!=h(raw.replace(b'\r\n',b'\n'))
+                  for broken in (b'"unfinished', b'\xff'):
+                      try: list(csv.reader(io.StringIO(broken.decode(),newline=''),strict=True))
+                      except (csv.Error,UnicodeError): neg+=1
+                      else: raise AssertionError('bad input accepted')
+              else:
+                  m=EmailMessage();m.set_content(label)
+                  m.add_attachment(b'same',maintype='application',subtype='octet-stream',filename='one.bin')
+                  child=EmailMessage();child.set_content('nested message')
+                  m.add_attachment(child)
+                  m.add_attachment(b'same',maintype='application',subtype='octet-stream',filename='two.bin')
+                  raw=m.as_bytes()
+                  parsed=BytesParser(policy=policy.default).parsebytes(raw)
+                  parts=list(parsed.iter_parts())
+                  assert len(parts)==4 and parts[2].get_content_type()=='message/rfc822'
+                  assert parts[1].get_filename()!=parts[3].get_filename()
+                  assert h(parts[1].get_payload(decode=True))==h(parts[3].get_payload(decode=True))
+                  # Full walk enters nested RFC822; direct root parts do not.
+                  assert len(list(parsed.walk()))==6 and len(parts)==4
+                  assert parts[2].get_payload(decode=True) is None
+                  neg+=2
               n+=1
-          print(json.dumps({'format':fmt,'locales':n,'negative_controls':neg,'native_anchor_and_revision_cases':n,'distinct_contexts_per_case':4}))
+          print(json.dumps({'arm':os.environ['ARM'],'locale_cases':n,'boundary_controls':neg}))
           PY

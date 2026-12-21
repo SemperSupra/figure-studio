@@ -1,0 +1,250 @@
+name: Synthetic PDF filespec identity witness
+on:
+  push:
+    branches: ['rdte/synthetic-pdf-filespec-identity-20261221']
+    paths: ['.github/workflows/synthetic-pdf-filespec-identity.yml']
+permissions: {}
+jobs:
+  witness:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-pdf-filespec-identity-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install pinned public reader wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/fixture-env"
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip check
+      - name: Compare ordinary fixture topology with two readers
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - <<'PY'
+          """Inert synthetic PDF filespec identity witness, not a general PDF parser.
+          
+          Only generates fictional two-page PDFs in memory, no active content or real files.
+          Object identity is scoped to an individual PDF revision. Across saves, compare
+          edge-labelled graph topology, not raw object numbers. The name-tree shape and
+          indirect-reference parsing below intentionally support ONLY these fixtures.
+          """
+          import hashlib
+          import io
+          import json
+          import re
+          import sys
+          
+          import pymupdf
+          import pypdf
+          from pypdf import PdfReader, PdfWriter
+          from pypdf.generic import (
+              ArrayObject, DecodedStreamObject, DictionaryObject, NameObject,
+              TextStringObject, IndirectObject,
+          )
+          
+          PINS = ("6.21.4", "1.26.6")
+          LABELS = (("en", "Example note"), ("de", "Prüfnotiz München"),
+                    ("th", "ตัวอย่างสมมติ"))
+          NAME = "label.txt"
+          
+          
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          
+          def fixture(label, variant="distinct"):
+              """Build two equal-content but independently authored filespecs.
+          
+              The name tree points to the first. The catalog AF and both page AF arrays
+              point to the second. Alternate valid graph shapes are comparison controls.
+              """
+              assert variant in {"distinct", "single", "retarget"}
+              data = label.encode("utf-8")
+              writer = PdfWriter()
+              writer.add_blank_page(72, 72)
+              writer.add_blank_page(72, 72)
+              writer.add_metadata({"/Title": label})
+              named = writer.add_attachment(NAME, data)
+              named.pdf_object[NameObject("/AFRelationship")] = NameObject("/Source")
+              n = named.pdf_object.indirect_reference
+              if variant == "single":
+                  target = n
+              else:
+                  stream = DecodedStreamObject()
+                  stream.set_data(data)
+                  stream[NameObject("/Type")] = NameObject("/EmbeddedFile")
+                  target = writer._add_object(DictionaryObject({
+                      NameObject("/Type"): NameObject("/Filespec"),
+                      NameObject("/F"): TextStringObject(NAME),
+                      NameObject("/EF"): DictionaryObject({
+                          NameObject("/F"): writer._add_object(stream)
+                      }),
+                      NameObject("/AFRelationship"): NameObject("/Source"),
+                  }))
+              writer.root_object[NameObject("/AF")] = ArrayObject([target])
+              writer.pages[0][NameObject("/AF")] = ArrayObject([target])
+              writer.pages[1][NameObject("/AF")] = ArrayObject(
+                  [n if variant == "retarget" else target]
+              )
+              out = io.BytesIO()
+              writer.write(out)
+              return out.getvalue()
+          
+          
+          def pypdf_view(blob):
+              r = PdfReader(io.BytesIO(blob))
+              tree = r.root_object["/Names"]["/EmbeddedFiles"]["/Names"]
+              assert len(tree) == 2 and str(tree[0]) == NAME
+              refs = [("name:0", tree[1])]
+              for label, owner in [("catalog", r.root_object)] + [
+                  (f"page:{index}", p) for index, p in enumerate(r.pages)
+              ]:
+                  for i, ref in enumerate(owner.get("/AF", [])):
+                      refs.append((f"{label}/AF:{i}", ref))
+              edges, occurrences = [], {}
+              for location, ref in refs:
+                  assert isinstance(ref, IndirectObject) and ref.generation == 0
+                  key = str(ref.idnum)
+                  spec = ref.get_object()
+                  assert spec["/Type"] == "/Filespec"
+                  payload = spec["/EF"]["/F"].get_data()
+                  occurrence = {
+                      "display_name": str(spec["/F"]),
+                      "payload_sha256": digest(payload),
+                      "bytes": len(payload),
+                      "af_relationship": str(spec["/AFRelationship"]),
+                  }
+                  assert occurrences.setdefault(key, occurrence) == occurrence
+                  edges.append([location, key])
+              return {"title": r.metadata.title, "edges": edges,
+                      "occurrences": occurrences}
+          
+          
+          # Narrow reader for the explicitly generated flat name tree and AF arrays.
+          # Reject other syntax rather than guessing object identity.
+          _REF = r"(\d+)\s+0\s+R"
+          def array_refs(value):
+              kind, raw = value
+              assert kind == "array" and re.fullmatch(
+                  r"\[\s*(?:" + _REF + r"\s*)+\]", raw
+              ), (kind, raw)
+              return re.findall(_REF, raw)
+          
+          
+          def mupdf_view(blob):
+              with pymupdf.open(stream=blob, filetype="pdf") as r:
+                  root = r.pdf_catalog()
+                  kind, raw = r.xref_get_key(root, "Names/EmbeddedFiles/Names")
+                  match = re.fullmatch(r"\[\s*\(label\.txt\)\s*" + _REF + r"\s*\]", raw)
+                  assert kind == "array" and match is not None, (kind, raw)
+                  refs = [("name:0", match.group(1))]
+                  for label, xref in [("catalog", root)] + [
+                      (f"page:{i}", r[i].xref) for i in range(len(r))
+                  ]:
+                      for i, ref in enumerate(array_refs(r.xref_get_key(xref, "AF"))):
+                          refs.append((f"{label}/AF:{i}", ref))
+                  edges, occurrences = [], {}
+                  for location, key in refs:
+                      xref = int(key)
+                      assert r.xref_get_key(xref, "Type") == ("name", "/Filespec")
+                      kind, name = r.xref_get_key(xref, "F")
+                      assert kind == "string"
+                      kind, stream_ref = r.xref_get_key(xref, "EF/F")
+                      match = re.fullmatch(_REF, stream_ref)
+                      assert kind == "xref" and match is not None
+                      payload = r.xref_stream(int(match.group(1)))
+                      kind, relation = r.xref_get_key(xref, "AFRelationship")
+                      assert kind == "name"
+                      occurrence = {"display_name": name, "payload_sha256": digest(payload),
+                                    "bytes": len(payload), "af_relationship": relation}
+                      assert occurrences.setdefault(key, occurrence) == occurrence
+                      edges.append([location, key])
+                  return {"title": r.metadata["title"], "edges": edges,
+                          "occurrences": occurrences}
+          
+          
+          def both(blob):
+              p, m = pypdf_view(blob), mupdf_view(blob)
+              assert p == m, (p, m)
+              return p
+          
+          
+          def topology(view):
+              """Revision-independent witness only for these fixed edge locations.
+          
+              Object numbers may change during save. Preserve distinct occurrences by
+              assigning an ordinal based on first encounter by immutable edge label.
+              """
+              aliases, edges, rows = {}, [], []
+              for location, key in view["edges"]:
+                  if key not in aliases:
+                      aliases[key] = len(aliases)
+                      rows.append(view["occurrences"][key])
+                  edges.append([location, aliases[key]])
+              assert len(aliases) == len(view["occurrences"])
+              return {"edges": edges, "occurrences": rows}
+          
+          
+          def name_digest_only(view):
+              """Deliberately lossy control: this projection cannot witness identity."""
+              return [
+                  [location, view["occurrences"][key]["display_name"],
+                   view["occurrences"][key]["payload_sha256"]]
+                  for location, key in view["edges"]
+              ]
+          
+          
+          def inspect_case(locale, label):
+              blob = fixture(label)
+              view = both(blob)
+              assert view["title"] == label
+              actual = topology(view)
+              expected_edges = [["name:0", 0], ["catalog/AF:0", 1],
+                                ["page:0/AF:0", 1], ["page:1/AF:0", 1]]
+              assert actual["edges"] == expected_edges and len(actual["occurrences"]) == 2
+              expected_occurrence = {
+                  "display_name": NAME, "payload_sha256": digest(label.encode("utf-8")),
+                  "bytes": len(label.encode("utf-8")), "af_relationship": "/Source"
+              }
+              assert actual["occurrences"] == [expected_occurrence, expected_occurrence]
+              # Metadata-only mutation: compare the full witnessed attachment graph
+              # after cloning, not the physical object numbers across revisions.
+              writer = PdfWriter(clone_from=io.BytesIO(blob))
+              title = f"{label} - revised"
+              writer.add_metadata({"/Title": title})
+              out = io.BytesIO()
+              writer.write(out)
+              changed = both(out.getvalue())
+              assert changed["title"] == title and actual == topology(changed)
+              # Negative controls are ordinary alternative graph topologies, not
+              # malformed PDFs. Same display name, bytes, and per-edge roster; distinct
+              # file identity collapse and retargeting are detectable only by topology.
+              for variant in ("single", "retarget"):
+                  alternate = both(fixture(label, variant))
+                  assert name_digest_only(alternate) == name_digest_only(view)
+                  assert topology(alternate) != actual, (locale, variant)
+              return {"locale": locale, "readers": 2, "filespec_occurrences": 2,
+                      "named_edges": 1, "af_edges": 3, "unique_payloads": 1,
+                      "catalog_and_both_pages_share_filespec": True,
+                      "name_and_payload_match_distinct_filespecs": True,
+                      "metadata_only_clone_preserved_topology": True,
+                      "negative_topology_controls_detected": 2,
+                      "lossy_name_digest_projection_misses_both_controls": True}
+          
+          
+          def main():
+              assert (pypdf.__version__, pymupdf.VersionBind) == PINS
+              print(json.dumps({
+                  "scope": "INERT_FLAT_INDIRECT_FILESPEC_GRAPH_WITNESS_NOT_GENERAL_ADAPTER",
+                  "python": sys.version.split()[0], "pypdf": PINS[0], "pymupdf": PINS[1],
+                  "cases": [inspect_case(locale, label) for locale, label in LABELS],
+                  "limitations": [
+                      "generated fixed flat name tree, generation-zero indirect filespecs only",
+                      "identity scoped to one revision; topology, not object numbers, compared across saves",
+                      "not a native application, general parser, standards, signatures or product qualification",
+                  ],
+              }, sort_keys=True))
+          
+          
+          if __name__ == "__main__":
+              main()
+          PY

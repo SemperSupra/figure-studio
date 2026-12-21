@@ -1,0 +1,148 @@
+name: Synthetic compound Office and PDF evidence
+on:
+  push:
+    branches: ['rdte/synthetic-compound-office-pdf-20261221']
+    paths: ['.github/workflows/synthetic-compound-office-pdf.yml']
+permissions: {}
+jobs:
+  witness:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/rdte/synthetic-compound-office-pdf-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [office, pdf]
+    env:
+      ARM: ${{ matrix.arm }}
+    steps:
+      - name: Install pinned public reader and writer wheels
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/fixture-env"
+          if [ "$ARM" = office ]; then
+            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 lxml==6.1.1 Pillow==13.0.0 typing-extensions==4.16.0 et-xmlfile==2.0.0
+          else
+            "$RUNNER_TEMP/fixture-env/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check --timeout 20 --retries 1 pypdf==6.21.4 PyMuPDF==1.26.6
+          fi
+          "$RUNNER_TEMP/fixture-env/bin/python" -m pip check
+      - name: Generate and independently inspect fictional fixtures
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/fixture-env/bin/python" - "$ARM" <<'PY'
+          """Public-safe invented package fixtures only. Two bounded independent arms."""
+          import hashlib, io, json, sys, zipfile
+          import xml.etree.ElementTree as ET
+          import importlib.metadata as md
+          
+          WORDS={"en":"Sample review","de":"Musterprüfung","th":"ตรวจสอบตัวอย่าง"}
+          def digest(b): return hashlib.sha256(b).hexdigest()
+          def save(obj):
+              s=io.BytesIO(); obj.save(s); return s.getvalue()
+          def child_pdf(label):
+              from pypdf import PdfWriter
+              w=PdfWriter(); w.add_blank_page(width=200,height=200)
+              w.add_metadata({"/Title":label})
+              f=io.BytesIO(); w.write(f); return f.getvalue()
+          def xml(z,path): return ET.fromstring(z.read(path))
+          def texts(root): return " ".join(x.text or "" for x in root.iter())
+          def elems(root,local): return [x for x in root.iter() if x.tag.rsplit("}",1)[-1]==local]
+          def text_has(root, s): return s in texts(root)
+          def office(locale,label):
+              from docx import Document
+              from pptx import Presentation
+              from pptx.util import Inches
+              from openpyxl import Workbook
+              from openpyxl.comments import Comment
+              W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+              d=Document(); d.core_properties.title=label
+              run=d.add_paragraph().add_run("Visible "+locale)
+              d.add_comment(run,text=label,author="Example",initials="E")
+              db=save(d)
+              with zipfile.ZipFile(io.BytesIO(db)) as z:
+                  body=xml(z,"word/document.xml"); comments=xml(z,"word/comments.xml")
+                  ids=[elems(body,k) for k in ("commentRangeStart","commentRangeEnd","commentReference")]
+                  actual=[x[0].get(W+"id") for x in ids if len(x)==1]
+                  assert len(actual)==3 and len(set(actual))==1 and elems(comments,"comment")[0].get(W+"id")==actual[0]
+                  assert text_has(comments,label) and text_has(xml(z,"docProps/core.xml"),label)
+              wb=Workbook(); wb.properties.title=label
+              sheet=wb.active; sheet.title="Visible"
+              sheet["A1"]=1; sheet["A2"]=2; sheet["A3"]="=SUM(A1:A2)"
+              sheet["A1"].comment=Comment(label,"Example")
+              hidden=wb.create_sheet("Hidden"); hidden.sheet_state="hidden"; hidden["A1"]=label
+              xb=save(wb)
+              with zipfile.ZipFile(io.BytesIO(xb)) as z:
+                  sheets=elems(xml(z,"xl/workbook.xml"),"sheet")
+                  assert any(s.get("name")=="Hidden" and s.get("state")=="hidden" for s in sheets)
+                  assert any(f.text=="SUM(A1:A2)" for f in elems(xml(z,"xl/worksheets/sheet1.xml"),"f"))
+                  comments=[x for x in z.namelist() if x.startswith("xl/comments/") and x.endswith(".xml")]
+                  assert len(comments)==1 and text_has(xml(z,comments[0]),label)
+                  assert text_has(xml(z,"docProps/core.xml"),label)
+                  assert text_has(xml(z,"xl/worksheets/sheet2.xml"),label)
+              prs=Presentation(); prs.core_properties.title=label
+              s=prs.slides.add_slide(prs.slide_layouts[6])
+              s.notes_slide.notes_text_frame.text=label
+              pdf=child_pdf(label)
+              s.shapes.add_ole_object(io.BytesIO(pdf),"AcroExch.Document.DC",Inches(1),Inches(1))
+              pb=save(prs)
+              with zipfile.ZipFile(io.BytesIO(pb)) as z:
+                  notes=[x for x in z.namelist() if x.startswith("ppt/notesSlides/notesSlide") and x.endswith(".xml") and "/_rels/" not in x]
+                  assert len(notes)==1 and text_has(xml(z,notes[0]),label)
+                  embeds=[x for x in z.namelist() if x.startswith("ppt/embeddings/")]
+                  assert len(embeds)==1 and z.read(embeds[0])==pdf
+                  assert text_has(xml(z,"docProps/core.xml"),label)
+                  rels=xml(z,"ppt/slides/_rels/slide1.xml.rels")
+                  assert any("embeddings/" in (r.get("Target") or "") for r in elems(rels,"Relationship"))
+              # Independent package-level evidence, not native activation or rendering.
+              return {"locale":locale,"arm":"office","word_comment_anchor":True,"xlsx_note_hidden_formula":True,
+                      "pptx_speaker_note":True,"pptx_embedded_pdf_bytes":True,"relationships":True,
+                      "metadata":True,"native_application":"NOT_RUN"}
+          
+          def pdf_witness(b, label, title):
+              from pypdf import PdfReader
+              r=PdfReader(io.BytesIO(b))
+              assert r.metadata.title==title
+              name_tree={n: vals for n,vals in r.attachments.items()}
+              assert len(name_tree)==1 and "catalog.pdf" in name_tree and len(name_tree["catalog.pdf"])==1
+              anns=[a.get_object() for a in r.pages[0].get("/Annots",[])]
+              note=[a for a in anns if a.get("/Subtype")=="/Text"]
+              attach=[a for a in anns if a.get("/Subtype")=="/FileAttachment"]
+              assert len(note)==1 and str(note[0].get("/Contents"))==label
+              assert len(attach)==1
+              fs=attach[0]["/FS"].get_object()
+              embedded=fs["/EF"]["/F"].get_object().get_data()
+              fields=r.get_fields()
+              assert fields and str(fields["example"].get("/V"))=="SAMPLE"
+              return digest(name_tree["catalog.pdf"][0]),digest(embedded)
+          def pdf(locale,label):
+              import pymupdf as fitz
+              from pypdf import PdfReader, PdfWriter
+              pdf=child_pdf(label); d=fitz.open(); page=d.new_page(width=300,height=300)
+              d.set_metadata({"title":label})
+              d.embfile_add("catalog.pdf",pdf,filename="catalog.pdf")
+              page.add_file_annot((40,60),pdf,"page.pdf",desc="Example")
+              page.add_text_annot((100,100),label)
+              w=fitz.Widget(); w.field_name="example";w.field_type=fitz.PDF_WIDGET_TYPE_TEXT
+              w.field_value="SAMPLE";w.rect=fitz.Rect(20,120,200,150);page.add_widget(w)
+              src=d.tobytes();d.close()
+              assert pdf_witness(src,label,label)==(digest(pdf),digest(pdf))
+              writer=PdfWriter(clone_from=PdfReader(io.BytesIO(src)))
+              writer.add_metadata({"/Title":"Update "+label})
+              out=io.BytesIO();writer.write(out)
+              assert pdf_witness(out.getvalue(),label,"Update "+label)==(digest(pdf),digest(pdf))
+              assert src!=out.getvalue()
+              return {"locale":locale,"arm":"pdf","catalog_and_page_payload_exact":True,
+                      "two_attachment_mechanisms":True,"text_annotation":True,"form_value":True,
+                      "metadata_patch":True,"byte_identical_after_patch":False,"native_application":"NOT_RUN"}
+          
+          if __name__=="__main__":
+              arm=sys.argv[1]
+              assert arm in ("office","pdf")
+              deps=["pypdf","python-docx","openpyxl","python-pptx"] if arm=="office" else ["pypdf","PyMuPDF"]
+              print(json.dumps({"runtime":sys.version.split()[0],"packages":{n:md.version(n) for n in deps}}))
+              for locale,label in WORDS.items():
+                  row=office(locale,label) if arm=="office" else pdf(locale,label)
+                  print(json.dumps(row,ensure_ascii=False))
+              print("SYNTHETIC_PROBE_PASS",arm)
+          PY

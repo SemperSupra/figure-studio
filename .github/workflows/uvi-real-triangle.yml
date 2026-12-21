@@ -6,11 +6,20 @@ on:
 permissions: {}
 jobs:
   observe:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-real-triangle-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Bounded public CC0 fixture and independent control
         run: |
+          set -euo pipefail
+          if ! /usr/bin/python3 -c 'from PIL import Image' || ! command -v tesseract || ! tesseract --list-langs 2>/dev/null | grep -qx eng || ! test -r /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends python3-pil tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          fi
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W python3-pil tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
           cat > probe.py <<'PY'
           import hashlib,io,math,sys,subprocess,urllib.request,urllib.error,json,itertools
           from collections import deque
@@ -167,4 +176,4 @@ jobs:
           if __name__=='__main__':main()
           PY
           sha256sum probe.py
-          python3 probe.py
+          /usr/bin/python3 probe.py

@@ -1,0 +1,112 @@
+name: Synthetic comic detector CPU
+on:
+  push:
+    branches:
+      - qa/mng-comic-detector-20261221
+    paths:
+      - .github/workflows/synthetic-comic-detector.yml
+permissions: {}
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Pinned public model and independent synthetic fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          if ! test -r /usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf || ! test -r /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf; then
+            sudo apt-get update -qq
+            fontver="$(apt-cache policy fonts-noto-core | awk '/Candidate:/ {print $2}')"
+            test -n "$fontver"
+            sudo apt-get install -y --no-install-recommends "fonts-noto-core=$fontver"
+          fi
+          dpkg-query -W fonts-noto-core || true
+          python3 -m venv ctd-venv
+          ctd-venv/bin/python -m pip install --disable-pip-version-check --only-binary=:all: numpy==1.26.4 opencv-python-headless==4.10.0.84 Pillow==10.4.0
+          curl --fail --location --silent --show-error --max-time 150 --max-filesize 94669756 --output comictextdetector.onnx https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.3/comictextdetector.pt.onnx
+          test "$(stat -c %s comictextdetector.onnx)" = 94669756
+          echo '1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f  comictextdetector.onnx' | sha256sum -c -
+          cat > ctd_probe.py <<'CTD_PY'
+          """Public synthetic raw CTD-mask experiment; no donor model redistribution."""
+          import base64, hashlib, json, os, platform, sys, time, zlib
+          from pathlib import Path
+          import cv2
+          import numpy as np
+          from PIL import Image, ImageDraw, ImageFont, features, __version__ as pillow_version
+          N=1024
+          WEIGHTS_SHA="1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f"
+          FONT_DIR=Path("/usr/share/fonts/truetype/noto")
+          fonts={"en":FONT_DIR/"NotoSans-Regular.ttf","de":FONT_DIR/"NotoSans-Regular.ttf","th":FONT_DIR/"NotoSansThai-Regular.ttf"}
+          LABELS=[("en","Flow to store", (145,165)),("de","Größe prüfen", (580,165)),("th","ตรวจสอบข้อมูล", (365,710))]
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def pack(a): return base64.b64encode(zlib.compress(np.packbits(a.reshape(-1)).tobytes(),9)).decode()
+          def fixture(text=True):
+              geo=Image.new("L",(N,N))
+              d=ImageDraw.Draw(geo)
+              for x0,y0,x1,y1 in [(105,120,465,300),(540,120,900,300),(295,665,730,845)]:
+                  d.rectangle((x0,y0,x1,y1),outline=255,width=6)
+              d.line([(285,300),(285,485),(512,485),(512,665)],fill=255,width=5)
+              d.line([(720,300),(720,485),(512,485)],fill=255,width=5)
+              d.polygon([(512,665),(499,639),(525,639)],fill=255)
+              masks={}
+              for lang,label,p in LABELS:
+                  m=Image.new("L",(N,N))
+                  if text:
+                      font=ImageFont.truetype(str(fonts[lang]),40)
+                      ImageDraw.Draw(m).text(p,label,font=font,fill=255)
+                  masks[lang]=np.asarray(m)>0
+              glyph=np.logical_or.reduce(list(masks.values()))
+              protected=np.asarray(geo)>0
+              assert not (glyph & protected).any()
+              # Black text and black geometry on white. Antialiased glyph coverage preserved.
+              # Binarized input intentionally keeps oracle independent from AA levels.
+              rgb=np.repeat((255-255*(glyph|protected).astype(np.uint8))[...,None],3,axis=2)
+              return rgb,masks,glyph,protected
+          def metrics(pred, glyph, geo, lmasks):
+              return {"selected":int(pred.sum()),"tp":int((pred&glyph).sum()),
+                      "fp":int((pred&~glyph).sum()),"fn":int((~pred&glyph).sum()),
+                      "protected_selected":int((pred&geo).sum()),
+                      "labels":{k:{"selected":int((pred&m).sum()),"glyph":int(m.sum())} for k,m in lmasks.items()}}
+          def main():
+              model=Path(sys.argv[1])
+              weight=model.read_bytes()
+              assert len(weight)==94669756 and sha(weight)==WEIGHTS_SHA, "weight size/hash mismatch"
+              del weight
+              assert features.check("raqm"), "Thai shaping requires RAQM"
+              source=sha(Path(__file__).read_bytes())
+              cv2.setNumThreads(2)
+              start=time.monotonic()
+              net=cv2.dnn.readNetFromONNX(str(model))
+              net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+              net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+              names=list(net.getUnconnectedOutLayersNames())
+              print("CTD_LOADED "+json.dumps({"weight":WEIGHTS_SHA,"source":source,"output_names":names,"load_s":round(time.monotonic()-start,3)},ensure_ascii=False),flush=True)
+              metadata={"schema":"ctd-synthetic-v1","weight_sha256":WEIGHTS_SHA,"model_size":model.stat().st_size,"source_sha256":source,"opencv":cv2.__version__,"numpy":np.__version__,"pillow":pillow_version,"python":sys.version.split()[0],"machine":platform.machine(),"font_sha256":{k:sha(p.read_bytes()) for k,p in fonts.items()},"threshold":0.3,"font_size_px":40,"size":[N,N],"labels":{k:label for k,label,p in LABELS},"runtime":"opencv DNN CPU raw single-channel mask, no donor refinement"}
+              print("CTD_META "+json.dumps(metadata,ensure_ascii=False,sort_keys=True),flush=True)
+              for name,present in [("diagram",True),("no-text",False)]:
+                  rgb, lmasks, glyph, geo = fixture(present)
+                  # Source donor takes RGB HWC, scales by /255 then calls forward.
+                  blob=cv2.dnn.blobFromImage(rgb,scalefactor=1/255.0,size=(N,N))
+                  net.setInput(blob)
+                  t0=time.monotonic()
+                  result=net.forward(names)
+                  latency=round(time.monotonic()-t0,3)
+                  outputs=[{"name":n,"shape":list(a.shape),"minimum":float(a.min()),"maximum":float(a.max()),"finite":bool(np.isfinite(a).all())} for n,a in zip(names,result)]
+                  print("CTD_FORWARD "+json.dumps({"case":name,"latency_s":latency,"outputs":outputs}),flush=True)
+                  assert all(x["finite"] for x in outputs)
+                  mask=[a for a in result if a.ndim==4 and a.shape[:2]==(1,1)]
+                  assert len(mask)==1, "expected single-channel model mask"
+                  raw=mask[0].squeeze()
+                  assert raw.ndim==2 and float(raw.min())>=-1e-6 and float(raw.max())<=1.000001, "unexpected mask range"
+                  if raw.shape!=(N,N): raw=cv2.resize(raw,(N,N),interpolation=cv2.INTER_LINEAR)
+                  pred=raw>0.3
+                  baseline=rgb[...,0]<128
+                  receipt={"case":name,"input_sha256":sha(rgb.tobytes()),"latency_s":latency,"output":outputs,"glyph":int(glyph.sum()),"protected":int(geo.sum()),"pred":metrics(pred,glyph,geo,lmasks),"baseline":metrics(baseline,glyph,geo,lmasks),"packed":{"pred":pack(pred),"protected":pack(geo),"labels":{k:pack(m) for k,m in lmasks.items()}}}
+                  print("CTD_RECEIPT "+json.dumps(receipt,sort_keys=True,separators=(",",":")),flush=True)
+              print("CTD_COMPLETED",flush=True)
+          if __name__=="__main__": main()
+          CTD_PY
+          sha256sum ctd_probe.py
+          ctd-venv/bin/python ctd_probe.py comictextdetector.onnx

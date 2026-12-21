@@ -1,0 +1,157 @@
+name: Synthetic whole-raster degradation diagnostic
+on:
+  push:
+    branches: [qa/uvi-raster-stress-20261221]
+    paths: ['.github/workflows/synthetic-uvi-raster-stress.yml']
+permissions: {}
+jobs:
+  stress:
+    if: github.repository == 'SemperSupra/figure-studio' && github.ref == 'refs/heads/qa/uvi-raster-stress-20261221' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [eng, deu, tha]
+    env:
+      OMP_THREAD_LIMIT: '1'
+      LANGUAGE: ${{ matrix.lang }}
+    steps:
+      - name: Install public distribution packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+          /usr/bin/python3 -V
+          tesseract --version | head -1
+          dpkg-query -W tesseract-ocr "tesseract-ocr-$LANGUAGE" python3-pil fonts-noto-core
+      - name: Evaluate degradation on whole rasters
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > probe.py <<'PY'
+          from PIL import Image,ImageDraw,ImageFont
+          from pathlib import Path
+          from io import BytesIO
+          import os,json,hashlib,subprocess,unicodedata,xml.etree.ElementTree as ET
+          lang=os.environ["LANGUAGE"]
+          labels={"eng":["Open","Check","Close"],"deu":["Öffnen","Prüfen","Schließen"],"tha":["เริ่ม","ตรวจสอบ","เสร็จ"]}[lang]
+          fontpath=Path("/usr/share/fonts/truetype/noto/"+("NotoSerifThai-Regular.ttf" if lang=="tha" else "NotoSans-Regular.ttf"))
+          font=ImageFont.truetype(str(fontpath),27)
+          BLUE=(20,70,200); RED=(210,40,30)
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def png(im):
+           b=BytesIO();im.save(b,format="PNG");return b.getvalue()
+          def norm(s):return unicodedata.normalize("NFC",s.strip())
+          def components(im,color):
+           w,h=im.size
+           seen={(i%w,i//w) for i,p in enumerate(im.getdata()) if p==color}
+           out=[]
+           while seen:
+            stack=[seen.pop()];c=set(stack)
+            while stack:
+             x,y=stack.pop()
+             for p in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+              if p in seen:seen.remove(p);stack.append(p);c.add(p)
+            out.append(c)
+           return out
+          def bounds(c):
+           return [min(x for x,y in c),min(y for x,y in c),max(x for x,y in c)+1,max(y for x,y in c)+1]
+          def render(layout,broken):
+           im=Image.new("RGB",(720,320),"white");d=ImageDraw.Draw(im)
+           boxes=([(20,120,200,180),(270,120,450,180),(520,120,700,180)] if layout=="h" else [(250,10,470,70),(250,120,470,180),(250,230,470,290)])
+           for b,label in zip(boxes,labels):
+            x0,y0,x1,y1=b;d.rectangle((x0,y0,x1-1,y1-1),outline=BLUE,width=3)
+            a,c,e,f=d.textbbox((0,0),label,font=font);d.text(((x0+x1-e-a)/2,(y0+y1-f-c)/2),label,font=font,fill="black")
+           for i in range(2):
+            b,n=boxes[i:i+2]
+            if layout=="h":
+             p,q,y=b[2]+3,n[0]-4,(b[1]+b[3])//2
+             d.line((p,y,q,y),fill=RED,width=3);d.polygon([(q,y),(q-14,y-10),(q-14,y+10)],fill=RED)
+             if broken and i==1:d.rectangle(((p+q)//2-6,y-12,(p+q)//2+6,y+12),fill="white")
+            else:
+             p,q,x=b[3]+3,n[1]-4,(b[0]+b[2])//2
+             d.line((x,p,x,q),fill=RED,width=3);d.polygon([(x,q),(x-10,q-14),(x+10,q-14)],fill=RED)
+             if broken and i==1:d.rectangle((x-12,(p+q)//2-6,x+12,(p+q)//2+6),fill="white")
+           return im,boxes
+          def infer(im):
+           boxes=sorted([bounds(c) for c in components(im,BLUE) if len(c)>100],key=lambda b:(b[1],b[0]))
+           nodes=[]
+           for i,b in enumerate(boxes):
+            x0,y0,x1,y1=b;crop=im.crop((x0+5,y0+5,x1-5,y1-5)).resize(((x1-x0-10)*2,(y1-y0-10)*2))
+            p=subprocess.run(["tesseract","stdin","stdout","-l",lang,"--psm","7"],input=png(crop),capture_output=True,check=True,timeout=15)
+            nodes.append(dict(id=str(i),box=b,text=norm(p.stdout.decode()),crop_sha256=sha(png(crop))))
+           edges=[];rejected=[]
+           for c in components(im,RED):
+            b=bounds(c);x0,y0,x1,y1=b;horizontal=x1-x0>y1-y0
+            if horizontal:
+             lo,hi=x0,x1; axis=lambda p:p[0]; cross=(y0+y1)/2
+             starts=[(abs(z[2]-lo),i) for i,z in enumerate(boxes) if z[2]<=lo and z[1]<=cross<z[3]]
+             ends=[(abs(z[0]-hi),i) for i,z in enumerate(boxes) if z[0]>=hi and z[1]<=cross<z[3]]
+            else:
+             lo,hi=y0,y1;axis=lambda p:p[1];cross=(x0+x1)/2
+             starts=[(abs(z[3]-lo),i) for i,z in enumerate(boxes) if z[3]<=lo and z[0]<=cross<z[2]]
+             ends=[(abs(z[1]-hi),i) for i,z in enumerate(boxes) if z[1]>=hi and z[0]<=cross<z[2]]
+            span=hi-lo; left=sum(axis(p)<lo+span/3 for p in c);right=sum(axis(p)>=hi-span/3 for p in c)
+            if not starts or not ends or min(starts)[0]>12 or min(ends)[0]>12 or max(left,right)<1.4*max(1,min(left,right)):
+             rejected.append(b);continue
+            i,j=min(starts)[1],min(ends)[1]
+            if left>right:i,j=j,i
+            edges.append(dict(source=str(i),target=str(j),box=b))
+           return dict(nodes=nodes,edges=sorted(edges,key=lambda v:(v["source"],v["target"])),rejected=sorted(rejected),state="REVIEW")
+          def svg(pred):
+           root=ET.Element("svg",xmlns="http://www.w3.org/2000/svg",width="720",height="320")
+           defs=ET.SubElement(root,"defs");m=ET.SubElement(defs,"marker",id="arr",markerWidth="8",markerHeight="8",refX="7",refY="4",orient="auto")
+           ET.SubElement(m,"path",d="M0 0 L8 4 L0 8 Z",fill="#d2281e")
+           by={n["id"]:n for n in pred["nodes"]}
+           for edge in pred["edges"]:
+            s=by[edge["source"]]["box"];t=by[edge["target"]]["box"];b=edge["box"]
+            if (b[2]-b[0])>(b[3]-b[1]): start=(s[2] if s[0]<t[0] else s[0],(s[1]+s[3])/2);end=(t[0] if s[0]<t[0] else t[2],(t[1]+t[3])/2)
+            else:start=((s[0]+s[2])/2,s[3] if s[1]<t[1] else s[1]);end=((t[0]+t[2])/2,t[1] if s[1]<t[1] else t[3])
+            ET.SubElement(root,"line",{"data-source":edge["source"],"data-target":edge["target"],"x1":str(start[0]),"y1":str(start[1]),"x2":str(end[0]),"y2":str(end[1]),"stroke":"#d2281e","marker-end":"url(#arr)"})
+           for n in pred["nodes"]:
+            x,y,r,b=n["box"];g=ET.SubElement(root,"g",{"data-node":n["id"]})
+            ET.SubElement(g,"rect",x=str(x),y=str(y),width=str(r-x),height=str(b-y),fill="white",stroke="#1446c8")
+            ET.SubElement(g,"text",x=str((x+r)/2),y=str((y+b)/2),**{"text-anchor":"middle"}).text=n["text"]
+           return ET.tostring(root,encoding="unicode")
+          from PIL import ImageEnhance,ImageFilter
+          exact_components=components
+          def chroma_components(im,color):
+           w,h=im.size
+           def accepted(p):
+            r,g,b=p
+            return (b-r>=25 and b-g>=25) if color==BLUE else (r-g>=25 and r-b>=25)
+           seen={(i%w,i//w) for i,p in enumerate(im.getdata()) if accepted(p)}
+           out=[]
+           while seen:
+            stack=[seen.pop()];c=set(stack)
+            while stack:
+             x,y=stack.pop()
+             for p in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+              if p in seen:seen.remove(p);stack.append(p);c.add(p)
+            if len(c)>=3:out.append(c)
+           return out
+          def jpeg(im):
+           b=BytesIO();im.save(b,format="JPEG",quality=55);return Image.open(BytesIO(b.getvalue())).convert("RGB")
+          rows=[]
+          for variant in ["jpeg","blur","desat","gray","broken-jpeg"]:
+           broken=variant=="broken-jpeg"
+           im,truth_boxes=render("h",broken)
+           if variant in ("jpeg","broken-jpeg"):im=jpeg(im)
+           elif variant=="blur":im=im.filter(ImageFilter.GaussianBlur(radius=.8))
+           elif variant=="desat":im=ImageEnhance.Color(im).enhance(.25)
+           else:im=im.convert("L").convert("RGB")
+           for name,method in [("exact",exact_components),("chroma25",chroma_components)]:
+            components=method
+            pred=infer(im)
+            frozen=json.dumps(pred,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+            artifact=svg(pred)
+            truth=dict(boxes=[list(b) for b in truth_boxes],edges=[["0","1"]]+([] if broken else [["1","2"]]),labels=labels)
+            rows.append(dict(id=f"{lang}-{variant}-{name}",variant=variant,method=name,image_sha256=sha(png(im)),prediction=pred,prediction_sha256=sha(frozen),svg=artifact,svg_sha256=sha(artifact.encode()),truth=truth))
+          data=json.dumps(dict(schema=1,lang=lang,rows=rows,font_sha256=sha(fontpath.read_bytes()),model_sha256=sha((Path("/usr/share/tesseract-ocr/5/tessdata")/(lang+".traineddata")).read_bytes()),scope="public prior synthetic diagrams, fixed degradation and color threshold; review only"),ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+          print(data.decode())
+          print("receipt_sha256",sha(data))
+          PY
+          sha256sum probe.py
+          /usr/bin/python3 probe.py

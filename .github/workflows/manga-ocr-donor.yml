@@ -1,0 +1,145 @@
+name: Japanese OCR donor synthetic CPU qualification
+on:
+  push:
+    branches: [qa/mng-donor-ocr-20261221]
+    paths: ['.github/workflows/manga-ocr-donor.yml']
+permissions: {}
+jobs:
+  donor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      PYTHONUNBUFFERED: '1'
+      TORCH_FORCE_WEIGHTS_ONLY_LOAD: '1'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+    steps:
+      - name: Provision bounded CPU runtime
+        run: |
+          set -euo pipefail
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends fonts-noto-cjk tesseract-ocr tesseract-ocr-jpn tesseract-ocr-jpn-vert
+          python3 -m venv "$RUNNER_TEMP/mng-ocr-venv"
+          . "$RUNNER_TEMP/mng-ocr-venv/bin/activate"
+          python -m pip install --retries 1 --timeout 60 --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu
+          python -m pip install --retries 1 --timeout 60 transformers==4.57.1 huggingface-hub==0.35.3 Pillow==11.3.0 fugashi==1.5.1 unidic-lite==1.0.8 jaconv==0.4.0
+          python -m pip freeze
+      - name: Run actual synthetic image inference
+        run: |
+          set -euo pipefail
+          . "$RUNNER_TEMP/mng-ocr-venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          mkdir -p mng-ocr-probe
+          cd mng-ocr-probe
+          cat > probe.py <<'PYPROBE'
+          """Public synthetic Japanese OCR benchmark; no donor example/data redistribution."""
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import resource
+          import subprocess
+          import time
+          import re
+          import importlib.metadata
+          import unicodedata
+          import jaconv
+          from PIL import Image, ImageDraw, ImageFont
+          from huggingface_hub import snapshot_download
+          import torch
+          from transformers import ViTImageProcessor, BertJapaneseTokenizer, VisionEncoderDecoderModel
+          
+          REV = "aa6573bd10b0d446cbf622e29c3e084914df9741"
+          WEIGHT = "c63e0bb5b3ff798c5991de18a8e0956c7ee6d1563aca6729029815eda6f5c2eb"
+          FONT = pathlib.Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+          def sha(p):
+              with open(p,"rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+          def note(stage, **kw):
+              print("MNG_STAGE",json.dumps({"stage":stage,**kw},ensure_ascii=False),flush=True)
+          def dpkg(package):
+              return subprocess.check_output(["dpkg-query","-W","-f=${Version}",package],text=True).strip()
+          def run():
+              assert not torch.cuda.is_available()
+              torch.set_num_threads(2)
+              torch.manual_seed(0)
+              torch.use_deterministic_algorithms(True)
+              font=ImageFont.truetype(str(FONT), 34, index=0)
+              assert font.getname()[0]=="Noto Sans CJK JP",font.getname()
+              specimens=[]
+              def create(name, size, lines, orient="h", balloon=False, line_only=False):
+                  img=Image.new("RGB",size,"white")
+                  d=ImageDraw.Draw(img)
+                  if balloon: d.ellipse((2,2,size[0]-3,size[1]-3),outline="black",width=2)
+                  if line_only:
+                      d.line((10,20,size[0]-10,size[1]-20),fill="black",width=4)
+                  y=15
+                  if orient=="v":
+                      for col in lines:
+                          x=size[0]-45
+                          for ch in col:
+                              d.text((x,y),ch,font=font,fill="black")
+                              y+=39
+                  else:
+                      for s in lines:
+                          d.text((15,y),s,font=font,fill="black")
+                          y+=44
+                  out=pathlib.Path(name+".png")
+                  img.save(out)
+                  specimens.append((name,img,sha(out),len(lines)>0,orient))
+              create("horizontal",(270,74),["入力信号"])
+              create("vertical",(76,220),["確認作業"],"v")
+              create("multiline",(280,125),["開始点","終了点"])
+              create("bubble",(270,104),["図の説明"],balloon=True)
+              create("blank",(220,100),[])
+              create("line_only",(220,100),[],line_only=True)
+              note("fixtures",files={x[0]:x[2] for x in specimens},font=sha(FONT))
+              t=time.monotonic()
+              p=pathlib.Path(snapshot_download(repo_id="kha-white/manga-ocr-base",revision=REV,allow_patterns=[
+                      "config.json","preprocessor_config.json","pytorch_model.bin","special_tokens_map.json","tokenizer_config.json","vocab.txt"],token=False,max_workers=1))
+              assert p.name==REV,p
+              manifest={f.name:sha(f) for f in p.iterdir() if f.is_file()}
+              assert manifest.get("pytorch_model.bin")==WEIGHT,manifest
+              note("model_download_verified",revision=REV,hashes=manifest,seconds=round(time.monotonic()-t,3))
+              t=time.monotonic()
+              processor=ViTImageProcessor.from_pretrained(str(p),local_files_only=True)
+              tokenizer=BertJapaneseTokenizer.from_pretrained(str(p),local_files_only=True)
+              # This is the donor vision encoder-decoder, not an external paid endpoint.
+              assert os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"]=="1"
+              model=VisionEncoderDecoderModel.from_pretrained(str(p),local_files_only=True,trust_remote_code=False,weights_only=True,use_safetensors=False).to("cpu").eval()
+              load_seconds=round(time.monotonic()-t,3)
+              note("model_loaded",seconds=load_seconds,params=sum(x.numel() for x in model.parameters()))
+              rows=[]
+              for name,img,digest,has_text,orient in specimens:
+                  t=time.monotonic()
+                  pixels=processor(img.convert("L").convert("RGB"),return_tensors="pt").pixel_values
+                  with torch.inference_mode():
+                      ids=model.generate(pixels,max_length=300)[0].cpu()
+                  raw=tokenizer.decode(ids,skip_special_tokens=True)
+                  s="".join(raw.split()).replace("…","...")
+                  s=re.sub("[・.]{2,}",lambda x:"."*len(x.group()),s)
+                  donor=jaconv.h2z(s,ascii=True,digit=True)
+                  assert len(donor)<1000
+                  elapsed=round(time.monotonic()-t,4)
+                  # Compare baseline on same pixels; no post-hoc text repair.
+                  lang,psm=("jpn_vert","5") if orient=="v" else ("jpn","6")
+                  t0=time.monotonic()
+                  b=subprocess.run(["tesseract",name+".png","stdout","-l",lang,"--psm",psm],capture_output=True,text=True,timeout=60)
+                  row={"name":name,"input_sha256":digest,"size":list(img.size),"tokens":int(ids.numel()),"raw":raw,"donor":donor,"donor_s":elapsed,
+                       "tesseract":b.stdout.strip(),"tesseract_exit":b.returncode,"tesseract_s":round(time.monotonic()-t0,4)}
+                  note("prediction",**row)
+                  rows.append(row)
+              result={"schema":"manga-ocr-cpu-v1","model_revision":REV,"model_files":manifest,"font_sha256":sha(FONT),"font_name":font.getname(),
+                  "font_pkg":dpkg("fonts-noto-cjk"),"torch":torch.__version__,"dependencies":{x:importlib.metadata.version(x) for x in ["transformers","huggingface-hub","pillow","jaconv","fugashi","unidic-lite"]},
+                  "tesseract_version":subprocess.check_output(["tesseract","--version"],text=True).splitlines()[0],
+                  "tesseract_jpn_pkg":dpkg("tesseract-ocr-jpn"),"tesseract_jpn_vert_pkg":dpkg("tesseract-ocr-jpn-vert"),
+                  "load_seconds":load_seconds,"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,"parameters":sum(x.numel() for x in model.parameters()),
+                  "script_sha256":sha(__file__),"rows":rows}
+              raw=json.dumps(result,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+              print("MNG_RECEIPT",raw.decode(),flush=True)
+              print("MNG_RECEIPT_SHA256",hashlib.sha256(raw).hexdigest(),flush=True)
+          if __name__=="__main__": run()
+          PYPROBE
+          python probe.py
